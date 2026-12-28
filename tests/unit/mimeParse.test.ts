@@ -94,6 +94,13 @@ describe('runParseTask', () => {
     expect(result.attachments).toEqual([])
   })
 
+  it('metadata-only 模式保留附件名与大小但不回传正文', async () => {
+    const result = await runParseTask(buildRawMail(), { includeAttachmentContent: false })
+    expect(result.attachments).toHaveLength(1)
+    expect(result.attachments[0]).toMatchObject({ filename: '报价单.pdf', size: 8 })
+    expect(result.attachments[0].content).toHaveLength(0)
+  })
+
   it('does not throw on malformed input', async () => {
     const result = await runParseTask(Buffer.from('this is not a mime message'))
     expect(result.degradedFlags).toEqual([])

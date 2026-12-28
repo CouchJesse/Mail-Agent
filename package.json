@@ -31,6 +31,7 @@
     "rebuild:native": "node scripts/rebuild-native.mjs",
     "desktop:capture": "vite build --mode mock && node scripts/build-main.mjs --capture && electron out/main/capture.cjs --capture",
     "typecheck": "tsc --noEmit",
+    "pretest": "node scripts/build-main.mjs",
     "test": "vitest run",
     "lint": "oxlint"
   },

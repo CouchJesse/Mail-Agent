@@ -7,6 +7,8 @@ export const MAX_NESTING_DEPTH = 20
 export interface ParseTaskOptions {
   maxBytes?: number
   maxDepth?: number
+  /** 为 false 时保留附件名、大小等元数据，但不把附件正文复制回调用方。 */
+  includeAttachmentContent?: boolean
 }
 
 export interface ParsedAddress { name: string; email: string }
@@ -85,13 +87,14 @@ export async function runParseTask(raw: Buffer | string, options: ParseTaskOptio
 
   const attachments: ParsedAttachment[] = []
   if (parsed && !dropAttachments) {
+    const includeContent = options.includeAttachmentContent !== false
     for (const att of parsed.attachments ?? []) {
       const content = Buffer.isBuffer(att.content) ? att.content : Buffer.alloc(0)
       attachments.push({
         filename: att.filename ?? '未命名附件',
         contentType: att.contentType ?? 'application/octet-stream',
         size: content.length || att.size || 0,
-        content,
+        content: includeContent ? content : Buffer.alloc(0),
         contentId: att.contentId ?? undefined,
         isInline: Boolean(att.contentId) || Boolean(att.related),
       })

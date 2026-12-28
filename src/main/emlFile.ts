@@ -1,8 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { simpleParser } from 'mailparser'
-
+import { runParseInWorker } from './workers/parse/parseWorkerRunner'
+import type { ParsedAddress } from './workers/parse/parseTask'
 import type { EmlOpenPayload } from '../shared/ipcContracts'
 
 const MAX_EML_BYTES = 50 * 1024 * 1024
@@ -34,20 +34,11 @@ function formatDate(date: Date | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-function addressText(value: unknown): string {
-  if (!value) return ''
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => addressText(item))
-      .filter(Boolean)
-      .join('，')
-  }
-  if (typeof value === 'string') return value
-  if (typeof value === 'object' && 'text' in value) {
-    const text = (value as { text?: unknown }).text
-    return typeof text === 'string' ? text : ''
-  }
-  return ''
+function addressText(addresses: ParsedAddress[]): string {
+  return addresses
+    .map((address) => (address.name ? `${address.name} <${address.email}>` : address.email))
+    .filter(Boolean)
+    .join('，')
 }
 
 /** 解析 .eml 文件为渲染层可直接展示的载荷，超出上限时截断并标记 */
@@ -57,16 +48,16 @@ export async function readEmlPayload(filePath: string): Promise<EmlOpenPayload> 
   if (stat.size > MAX_EML_BYTES) throw new Error('邮件文件超过 50MB，暂不支持直接打开')
 
   const raw = await fs.promises.readFile(filePath)
-  const parsed = await simpleParser(raw)
-  const fullText = parsed.text ?? ''
-  const fullHtml = typeof parsed.html === 'string' ? parsed.html : ''
+  const parsed = await runParseInWorker(raw, { includeAttachmentContent: false })
+  const fullText = parsed.text
+  const fullHtml = parsed.html
 
   return {
     filePath,
-    subject: parsed.subject?.trim() || '（无主题）',
+    subject: parsed.subject.trim() || '（无主题）',
     from: addressText(parsed.from),
     to: addressText(parsed.to),
-    dateText: formatDate(parsed.date ?? undefined),
+    dateText: formatDate(parsed.date ? new Date(parsed.date) : undefined),
     text: fullText.slice(0, MAX_TEXT_CHARS),
     html: fullHtml.slice(0, MAX_HTML_CHARS),
     truncated: fullText.length > MAX_TEXT_CHARS || fullHtml.length > MAX_HTML_CHARS,

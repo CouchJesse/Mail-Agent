@@ -28,7 +28,7 @@ import { ImapAdapter, MAX_RAW_MESSAGE_BYTES, type ImapAdapterConfig } from '../a
 import { Pop3Client, type Pop3ClientLike, type Pop3ClientOptions } from '../adapters/pop3/Pop3Client'
 import { SmtpSender, type SmtpSenderConfig, type SmtpTransportLike } from '../adapters/smtp/SmtpSender'
 import { buildRawMimeMessage } from '../services/send/mime'
-import { runParseTask } from '../workers/parse/parseTask'
+import { runParseInWorker } from '../workers/parse/parseWorkerRunner'
 import type { MailWriteService } from '../services/data-access/MailWriteService'
 import type { OutboxService } from '../services/send/OutboxService'
 import { OutboxService as OutboxServiceImpl, parseOutboxDraft, type OutboxDraft, type OutboxRow, type OutboxSendDeps } from '../services/send/OutboxService'
@@ -1534,10 +1534,15 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           security: normalizeSecurity(account.pop3_security),
           timeoutMs: 20_000,
         })
-        const service = new Pop3SyncService(db, write, (raw) => runParseTask(raw), {
-          now,
-          onMessagesIngested: (ids) => processNewMessages(account.id, ids),
-        })
+        const service = new Pop3SyncService(
+          db,
+          write,
+          (raw) => runParseInWorker(raw, { includeAttachmentContent: false }),
+          {
+            now,
+            onMessagesIngested: (ids) => processNewMessages(account.id, ids),
+          },
+        )
         const result = await service.syncAccount(account.id, client, { username, password: secret.password })
         return { ...base, status: result.status, added: result.added, ...(result.error ? { error: result.error } : {}) }
       }
@@ -1632,7 +1637,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     try {
       const { raw, oversized } = await adapter.fetchRawBody(detail.folder_remote_path, detail.uid)
       if (oversized) return row
-      const parsed = await runParseTask(raw)
+      const parsed = await runParseInWorker(raw, { includeAttachmentContent: false })
       const oldFlags = parseFlags(detail.flags)
       const oldNames = parseAttachmentNames(detail.attachment_names)
       const oldFrom = parseAddressList(detail.from_json)
@@ -2966,7 +2971,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           if (raw.length > MAX_RAW_MESSAGE_BYTES) {
             return { ok: false, code: 'INPUT_TOO_LARGE', message: '邮件体积超过安全上限，无法按需下载附件' }
           }
-          const parsedMail = await runParseTask(raw)
+          const parsedMail = await runParseInWorker(raw)
           const target = pickAttachment(parsedMail.attachments)
           if (!target) {
             return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
@@ -3011,7 +3016,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         if (oversized) {
           return { ok: false, code: 'INPUT_TOO_LARGE', message: '邮件体积超过安全上限，无法按需下载附件' }
         }
-        const parsedMail = await runParseTask(raw)
+        const parsedMail = await runParseInWorker(raw)
         const target = pickAttachment(parsedMail.attachments)
         if (!target) {
           return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
