@@ -1636,7 +1636,7 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">日志与诊断</CardTitle>
                       <CardDescription className="text-xs">
-                        同步与回写链路会在本机生成按天滚动的排查日志并自动保留 7 天；诊断包导出与日志清理入口尚未提供。
+                        同步与回写链路会在本机 %APPDATA%\MailAgent\logs 生成按天滚动的排查日志并自动保留 7 天；诊断包导出与日志清理入口尚未提供。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-3">
@@ -1678,7 +1678,7 @@ export function SettingsPage() {
                         <TriangleAlertIcon />
                         <AlertTitle>日志已按天保留 7 天，其余诊断能力尚未提供</AlertTitle>
                         <AlertDescription>
-                          当前版本未实现诊断包导出与手动日志清理，界面入口保持禁用；日志目录可在退出应用后手动查看。
+                          当前版本未实现诊断包导出与手动日志清理，界面入口保持禁用；可在资源管理器中手动打开上述日志目录。
                         </AlertDescription>
                       </Alert>
                     </CardContent>
