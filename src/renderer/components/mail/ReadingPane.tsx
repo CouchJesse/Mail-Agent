@@ -48,6 +48,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -57,6 +58,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
+import { Spinner } from '@/components/ui/spinner'
 import { FileIconBadge, ImportantBadge, LabelChip } from '@/components/shared/bits'
 import { DraftPreviewCard } from '@/components/mail/DraftPreviewCard'
 import { MailHtmlView } from '@/components/mail/MailHtmlView'
@@ -69,7 +71,7 @@ import {
   resolveAttachmentState,
   splitQuotedHtml,
 } from '@/lib/sanitize'
-import { buildSidebarLabels } from '@/lib/mailView'
+import { buildSidebarLabels, resolveFolderRole, sortSidebarFolders } from '@/lib/mailView'
 import type { Email } from '@/lib/mock-data'
 import { prototypeMock } from '@/lib/prototypeMock'
 import { mapMessageDto, useMailStore } from '@/stores/mailStore'
@@ -176,6 +178,9 @@ export function ReadingPane({
   const [selectedLabels, setSelectedLabels] = useState<string[]>(
     email.labels.map((l) => l.name)
   )
+  const [newLabelOpen, setNewLabelOpen] = useState(false)
+  const [newLabelName, setNewLabelName] = useState('')
+  const [newLabelBusy, setNewLabelBusy] = useState(false)
   const [threadMessages, setThreadMessages] = useState<Email[] | null>(null)
 
   useEffect(() => {
@@ -198,6 +203,19 @@ export function ReadingPane({
     () => buildSidebarLabels(storeLabels, storeEmails),
     [storeLabels, storeEmails]
   )
+  const moveTargets = useMemo(() => {
+    const account = accounts.find((item) => item.id === email.accountId)
+    if (!account) return []
+    return sortSidebarFolders(account.folders).filter((folder) => {
+      const role = resolveFolderRole(folder)
+      return (
+        folder.id !== email.folderId &&
+        role !== 'inbox' &&
+        role !== 'sent' &&
+        role !== 'drafts'
+      )
+    })
+  }, [accounts, email.accountId, email.folderId])
   const accountName =
     accounts.find((account) => account.id === email.accountId)?.name ?? email.accountId
 
@@ -244,11 +262,67 @@ export function ReadingPane({
   const icsAttachment = email.attachments.find((a) => a.kind === 'calendar')
   const quoteCollapsed = isQuoteCollapsed(quoteOpen, quoteSplit.hasQuote)
 
-  function toggleLabel(name: string) {
-    setSelectedLabels((prev) =>
-      prev.includes(name) ? prev.filter((l) => l !== name) : [...prev, name]
-    )
-    toast.success('标签已更新（本地立即生效并排队同步）')
+  async function applyLabel(name: string, value: boolean) {
+    const labelName = name.trim()
+    if (!labelName) {
+      toast.error('请输入标签名称')
+      return false
+    }
+    if (source !== 'live') {
+      setSelectedLabels((prev) => (value ? Array.from(new Set([...prev, labelName])) : prev.filter((l) => l !== labelName)))
+      toast.success(value ? `已添加标签「${labelName}」` : `已移除标签「${labelName}」`)
+      return true
+    }
+    try {
+      const res = await invoke('mail:label', { messageIds: [email.id], labelName, value })
+      if (!res.ok) {
+        toast.error(res.message ?? '标签更新失败')
+        return false
+      }
+      setSelectedLabels((prev) => (value ? Array.from(new Set([...prev, labelName])) : prev.filter((l) => l !== labelName)))
+      window.dispatchEvent(new Event('mailagent:refresh'))
+      toast.success(value ? `已添加标签「${labelName}」` : `已移除标签「${labelName}」`)
+      return true
+    } catch {
+      toast.error('无法连接本地服务，标签未更新')
+      return false
+    }
+  }
+
+  async function toggleLabel(name: string) {
+    await applyLabel(name, !selectedLabels.includes(name))
+  }
+
+  async function createLabel() {
+    if (newLabelBusy) return
+    setNewLabelBusy(true)
+    try {
+      const ok = await applyLabel(newLabelName, true)
+      if (ok) {
+        setNewLabelOpen(false)
+        setNewLabelName('')
+      }
+    } finally {
+      setNewLabelBusy(false)
+    }
+  }
+
+  async function moveToFolder(folderId: string, folderName: string) {
+    if (source !== 'live') {
+      toast.success(`已移动到「${folderName}」`)
+      return
+    }
+    try {
+      const res = await invoke('mail:applyAction', { messageId: email.id, action: 'move', folderId })
+      if (!res.ok) {
+        toast.error(res.message ?? '移动失败')
+        return
+      }
+      toast.success(`已移动到「${folderName}」`)
+      window.dispatchEvent(new Event('mailagent:refresh'))
+    } catch {
+      toast.error('无法连接本地服务，移动失败')
+    }
   }
 
   function toggleStar() {
@@ -258,13 +332,16 @@ export function ReadingPane({
     if (source === 'live') {
       void (async () => {
         try {
-          await invoke('mail:applyAction', {
+          const res = await invoke('mail:applyAction', {
             messageId: email.id,
             action: 'flagged',
             value: next,
           })
+          if (!res.ok) throw new Error(res.message ?? '星标更新失败')
         } catch {
-          // 本地状态已更新，后续同步队列会重试
+          setStarred(!next)
+          patchEmailLocal(email.id, { starred: !next })
+          toast.error('星标更新失败，已恢复原状态')
         }
       })()
     }
@@ -371,14 +448,15 @@ export function ReadingPane({
             <DropdownMenuContent align="start">
               <DropdownMenuLabel>移动到文件夹</DropdownMenuLabel>
               <DropdownMenuGroup>
-                {['归档', '账单', '项目', '已删除', '垃圾邮件'].map((folder) => (
-                  <DropdownMenuItem
-                    key={folder}
-                    onClick={() => toast.success(`已移动到「${folder}」`)}
-                  >
-                    {folder}
-                  </DropdownMenuItem>
-                ))}
+                {moveTargets.length === 0 ? (
+                  <DropdownMenuItem disabled>当前账号没有可移动目录</DropdownMenuItem>
+                ) : (
+                  moveTargets.map((folder) => (
+                    <DropdownMenuItem key={folder.id} onClick={() => void moveToFolder(folder.id, folder.name)}>
+                      {folder.name}
+                    </DropdownMenuItem>
+                  ))
+                )}
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -406,7 +484,7 @@ export function ReadingPane({
                 ))}
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => toast.info('已打开新建标签输入框')}>
+              <DropdownMenuItem onClick={() => setNewLabelOpen(true)}>
                 新建标签…
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -444,7 +522,7 @@ export function ReadingPane({
       <div className="app-scroll flex-1 overflow-y-auto">
         <div className="flex flex-col gap-4 p-4">
           {summaryOpen && <SummaryCard email={email} onClose={onToggleSummary} />}
-          {draftOpen && <DraftPreviewCard onClose={onToggleDraft} />}
+          {draftOpen && <DraftPreviewCard email={email} onClose={onToggleDraft} />}
 
           <div className="flex items-start gap-3">
             <Avatar className="size-9">
@@ -667,6 +745,37 @@ export function ReadingPane({
           )}
         </div>
       </div>
+
+      <Dialog open={newLabelOpen} onOpenChange={(open) => !newLabelBusy && setNewLabelOpen(open)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>新建标签并应用到当前邮件</DialogTitle>
+            <DialogDescription>标签仅保存在本机，最多 50 个字符。</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={newLabelName}
+            onChange={(event) => setNewLabelName(event.target.value)}
+            placeholder="例如：待处理"
+            maxLength={50}
+            autoFocus
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void createLabel()
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setNewLabelOpen(false)} disabled={newLabelBusy}>
+              取消
+            </Button>
+            <Button onClick={() => void createLabel()} disabled={newLabelBusy || !newLabelName.trim()}>
+              {newLabelBusy ? <Spinner data-icon="inline-start" /> : null}
+              创建并应用
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <JoinMeetingDialog
         open={meetingOpen}

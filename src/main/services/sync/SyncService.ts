@@ -17,6 +17,8 @@ export interface SyncAdapterLike {
   fetchSinceUid(folder: string, fromUid: number): Promise<RemoteEnvelope[]>
   // 可选：返回指定 UID 在服务端的已读状态，用于纠正本地陈旧标记
   fetchSeenStates?(folder: string, uids: number[]): Promise<Map<number, boolean>>
+  // 可选：按 UID 回填更早的信封（历史邮件后台补齐）
+  fetchOlder?(folder: string, beforeUid: number, limit: number): Promise<RemoteEnvelope[]>
 }
 
 export interface SyncServiceOptions {
@@ -24,6 +26,8 @@ export interface SyncServiceOptions {
   sleep?: (ms: number) => Promise<void>
   initialLimit?: number
   maxAttempts?: number
+  // 新邮件信封首次入库后的回调（用于自动规则与 AI 自动标签）
+  onMessagesIngested?: (messageIds: string[]) => void
 }
 
 export type SyncStatus = 'ok' | 'auth_failed' | 'offline'
@@ -49,6 +53,8 @@ export class SyncService {
   private readonly sleep: (ms: number) => Promise<void>
   private readonly initialLimit: number
   private readonly maxAttempts: number
+  private readonly onMessagesIngested?: (messageIds: string[]) => void
+  private readonly backfillBatchSize = 200
 
   constructor(
     private readonly db: Database.Database,
@@ -59,6 +65,7 @@ export class SyncService {
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.initialLimit = options.initialLimit ?? 500
     this.maxAttempts = Math.max(1, options.maxAttempts ?? MAX_ATTEMPTS)
+    this.onMessagesIngested = options.onMessagesIngested
   }
 
   ensureFolders(accountId: string, remoteFolders: RemoteFolder[]): void {
@@ -173,6 +180,12 @@ export class SyncService {
       this.writeEnvelopes(accountId, folderId, remote.uidValidity, envelopes)
       added = envelopes.length
       maxUid = envelopes.reduce((max, e) => Math.max(max, e.uid), maxUid)
+      // 历史回填：每次同步（含后台周期同步）向更早的 UID 补一批信封，直至追平最早一封。
+      // 回填的历史邮件不触发“新邮件”自动规则/AI 标签，避免对历史库存批量执行副作用。
+      if (adapter.fetchOlder) {
+        const backfilled = await this.backfillOlder(accountId, folderId, remote.uidValidity, folder.remote_path, adapter)
+        added += backfilled
+      }
     }
 
     // 本地已读标记可能与云端不一致（例如在手机端读过），按服务端未读数做一次纠正
@@ -201,6 +214,30 @@ export class SyncService {
     return { folderId, path: folder.remote_path, status: 'ok', added, deleted, resynced, reconciled }
   }
 
+  private async backfillOlder(
+    accountId: string,
+    folderId: string,
+    uidValidity: number,
+    folderPath: string,
+    adapter: SyncAdapterLike,
+  ): Promise<number> {
+    if (!adapter.fetchOlder) return 0
+    const row = this.db
+      .prepare('SELECT MIN(uid) AS minUid FROM messages WHERE folder_id = ? AND uid IS NOT NULL')
+      .get(folderId) as { minUid: number | null } | undefined
+    const minUid = Number(row?.minUid ?? 0)
+    if (!Number.isFinite(minUid) || minUid <= 1) return 0
+    try {
+      const older = await adapter.fetchOlder(folderPath, minUid, this.backfillBatchSize)
+      if (older.length === 0) return 0
+      this.writeEnvelopes(accountId, folderId, uidValidity, older, false)
+      return older.length
+    } catch {
+      // 历史回填失败不影响本次增量同步；下一次同步继续尝试。
+      return 0
+    }
+  }
+
   // 本地未读数与服务端不一致时，用服务端已读状态纠正本地未读邮件（只会把已读纠正为已读，不会凭空增加未读）
   private async reconcileSeenFlags(
     folderPath: string,
@@ -225,8 +262,15 @@ export class SyncService {
     return reconciled
   }
 
-  private writeEnvelopes(accountId: string, folderId: string, uidValidity: number, envelopes: RemoteEnvelope[]): void {
+  private writeEnvelopes(
+    accountId: string,
+    folderId: string,
+    uidValidity: number,
+    envelopes: RemoteEnvelope[],
+    notifyOnNew = true,
+  ): void {
     const touchedThreads = new Set<string>()
+    const newMessageIds: string[] = []
     // 同目录同 UID 且 messageId 一致的本地行已存在（例如「删除/移动」回写后刷新过 UID 的行），
     // 直接复用该行同步标志位，避免再插一条重复邮件；UIDVALIDITY 变更导致的同 UID 不同邮件不在此列
     const localByUid = new Map<number, { id: string; threadId: string; messageId: string | null }>()
@@ -268,8 +312,9 @@ export class SyncService {
           snippet: '',
         })
         touchedThreads.add(threadId)
+        const messageId = `imap:${accountId}:${folderId}:${uidValidity}:${env.uid}`
         this.write.upsertMessage({
-          id: `imap:${accountId}:${folderId}:${uidValidity}:${env.uid}`,
+          id: messageId,
           accountId,
           folderId,
           threadId,
@@ -291,10 +336,18 @@ export class SyncService {
           sizeBytes: env.size,
           degradedFlags: ['headers_only'],
         })
+        newMessageIds.push(messageId)
       }
     })()
     this.mergeOrphanSentCopies(folderId)
     for (const threadId of touchedThreads) refreshThread(this.db, threadId)
+    if (notifyOnNew && newMessageIds.length > 0) {
+      try {
+        this.onMessagesIngested?.(newMessageIds)
+      } catch {
+        // 自动化规则/标签异常不能回滚已完成的邮件入库。
+      }
+    }
   }
 
   // 已发送去重（P1-3）：把残留的本地发件副本（无 UID）正文并回服务器副本后删除副本行。

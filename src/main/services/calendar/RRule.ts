@@ -148,6 +148,24 @@ function buildOccurrenceStart(base: Date, freq: RRuleFrequency, interval: number
   return new Date(year, month, day, base.getHours(), base.getMinutes(), base.getSeconds(), base.getMilliseconds())
 }
 
+function startOfWeekMonday(base: Date): Date {
+  const weekday = base.getDay() // 0=Sunday ... 6=Saturday
+  const offset = (weekday + 6) % 7 // Monday=0 ... Sunday=6
+  return new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate() - offset,
+    base.getHours(),
+    base.getMinutes(),
+    base.getSeconds(),
+    base.getMilliseconds(),
+  )
+}
+
+function offsetFromMonday(weekday: number): number {
+  return (weekday + 6) % 7
+}
+
 export function expandRRule(input: RRuleExpansionInput): RRuleOccurrence[] {
   let parsed: ParsedRRule
   try {
@@ -160,6 +178,70 @@ export function expandRRule(input: RRuleExpansionInput): RRuleOccurrence[] {
   const base = new Date(input.startAt)
   const duration = Math.max(0, input.endAt - input.startAt)
   const occurrences: RRuleOccurrence[] = []
+  let generated = 0
+  const consider = (current: Date): boolean => {
+    const startAt = current.getTime()
+    if (startAt > input.windowTo) return false
+    if (parsed.until !== undefined && startAt > parsed.until) return false
+    if (parsed.count !== undefined && generated >= parsed.count) return false
+    generated += 1
+    if (startAt >= input.windowFrom) occurrences.push({ startAt, endAt: startAt + duration })
+    return occurrences.length < max && (parsed.count === undefined || generated < parsed.count)
+  }
+
+  // BYDAY：周重复按“周内候选日”展开；DTSTART 始终作为首个实例保留。
+  if (parsed.byDay && parsed.byDay.length > 0 && parsed.freq === 'WEEKLY') {
+    if (!consider(base)) return occurrences
+    const offsets = Array.from(new Set(parsed.byDay.map(offsetFromMonday))).sort((a, b) => a - b)
+    const weekStart = startOfWeekMonday(base)
+    for (let week = 0; week < 10_000; week += 1) {
+      const weekAnchor = new Date(
+        weekStart.getFullYear(),
+        weekStart.getMonth(),
+        weekStart.getDate() + week * parsed.interval * 7,
+        base.getHours(),
+        base.getMinutes(),
+        base.getSeconds(),
+        base.getMilliseconds(),
+      )
+      if (weekAnchor.getTime() > input.windowTo + 7 * 86_400_000) break
+      for (const offset of offsets) {
+        const candidate = new Date(
+          weekAnchor.getFullYear(),
+          weekAnchor.getMonth(),
+          weekAnchor.getDate() + offset,
+          base.getHours(),
+          base.getMinutes(),
+          base.getSeconds(),
+          base.getMilliseconds(),
+        )
+        if (candidate.getTime() <= base.getTime()) continue
+        if (!consider(candidate)) return occurrences
+      }
+    }
+    return occurrences
+  }
+
+  // DAILY + BYDAY 作为星期过滤；DTSTART 同样保留。
+  if (parsed.byDay && parsed.byDay.length > 0 && parsed.freq === 'DAILY') {
+    if (!consider(base)) return occurrences
+    const allowed = new Set(parsed.byDay)
+    for (let index = 1; index < 100_000; index += 1) {
+      const candidate = new Date(
+        base.getFullYear(),
+        base.getMonth(),
+        base.getDate() + index * parsed.interval,
+        base.getHours(),
+        base.getMinutes(),
+        base.getSeconds(),
+        base.getMilliseconds(),
+      )
+      if (candidate.getTime() > input.windowTo) break
+      if (allowed.has(candidate.getDay()) && !consider(candidate)) return occurrences
+    }
+    return occurrences
+  }
+
   let index = 0
   while (index < max) {
     if (parsed.count !== undefined && index >= parsed.count) break

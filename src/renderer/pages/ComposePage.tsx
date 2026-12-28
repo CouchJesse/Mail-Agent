@@ -21,6 +21,7 @@ import {
   PaperclipIcon,
   PenLineIcon,
   QuoteIcon,
+  RefreshCwIcon,
   SendIcon,
   SparklesIcon,
   StrikethroughIcon,
@@ -71,18 +72,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { FileIconBadge } from '@/components/shared/bits'
 import {
   MAX_ATTACHMENT_TOTAL_BYTES,
+  buildComposeSubject,
   buildOutboxRequest,
+  buildQuotedReplyHtml,
+  buildReplyRecipients,
   canSendCompose,
   htmlToPlainText,
   isValidEmail,
   preserveDraftOnFailure,
   validateAttachments,
   validateSendAt,
+  type ComposeReplyMode,
   type ComposeDraft,
 } from '@/lib/compose'
 import { invoke } from '@/lib/ipc'
 import { notifyOutboxChanged, OutboxDialog } from '@/components/mail/OutboxDialog'
-import { contacts } from '@/lib/mock-data'
+import { contacts as mockContacts } from '@/lib/mock-data'
 import { composeMockDefaults, composeTemplates } from '@/lib/composeMock'
 import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -90,6 +95,34 @@ import { useSettingsStore } from '@/stores/settingsStore'
 type Recipient = { name: string; email: string }
 
 const polishActions = ['润色', '更正式', '更简洁', '扩写', '优化结构', '翻译为英文', '翻译为中文']
+
+type LivePolishAction =
+  | 'polish'
+  | 'more_formal'
+  | 'more_concise'
+  | 'expand'
+  | 'restructure'
+  | 'translate_en'
+  | 'translate_zh'
+
+const LIVE_POLISH_OPTIONS: Array<{ value: LivePolishAction; label: string }> = [
+  { value: 'polish', label: '润色' },
+  { value: 'more_formal', label: '更正式' },
+  { value: 'more_concise', label: '更简洁' },
+  { value: 'expand', label: '扩写' },
+  { value: 'restructure', label: '优化结构' },
+  { value: 'translate_en', label: '翻译为英文' },
+  { value: 'translate_zh', label: '翻译为中文' },
+]
+
+interface LivePolishResult {
+  text: string
+  changed: boolean
+  skipped: boolean
+  skipReason?: 'quote_block'
+  warning?: string
+  model?: string
+}
 
 function defaultSendAt(): string {
   const date = new Date(Date.now() + 60 * 60 * 1000)
@@ -175,6 +208,98 @@ function PolishDialog({
   )
 }
 
+function LivePolishDialog({
+  open,
+  onOpenChange,
+  text,
+  action,
+  result,
+  loading,
+  error,
+  onActionChange,
+  onRetry,
+  onApply,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  text: string
+  action: LivePolishAction
+  result: LivePolishResult | null
+  loading: boolean
+  error: string | null
+  onActionChange: (action: LivePolishAction) => void
+  onRetry: () => void
+  onApply: () => void
+}) {
+  const canApply = Boolean(result && !result.skipped && !loading && !error)
+  return (
+    <Dialog open={open} onOpenChange={(next) => !loading && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <WandSparklesIcon className="size-4 text-primary" />
+            AI 润色与改写
+          </DialogTitle>
+          <DialogDescription>
+            作用于编辑器选中文本；未选中时作用于全文。替换后可 Ctrl+Z 撤销，发送前请核对内容。
+          </DialogDescription>
+        </DialogHeader>
+        <ToggleGroup
+          type="single"
+          value={action}
+          onValueChange={(value) => value && onActionChange(value as LivePolishAction)}
+          variant="outline"
+          size="sm"
+          className="flex-wrap"
+        >
+          {LIVE_POLISH_OPTIONS.map((item) => (
+            <ToggleGroupItem key={item.value} value={item.value} className="text-xs" disabled={loading}>
+              {item.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">原文</span>
+            <div className="app-scroll max-h-64 overflow-y-auto rounded-lg border bg-muted/30 p-3 text-sm leading-relaxed whitespace-pre-wrap">
+              {text}
+            </div>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              改写结果
+              {loading ? <Spinner data-icon="inline-start" /> : null}
+              {result?.model ? (
+                <Badge variant="secondary" className="text-[10px]">
+                  {result.model}
+                </Badge>
+              ) : null}
+            </span>
+            <div className="app-scroll max-h-64 overflow-y-auto rounded-lg border border-primary/25 bg-accent/30 p-3 text-sm leading-relaxed whitespace-pre-wrap">
+              {loading
+                ? '正在请求模型改写，请稍候…'
+                : error
+                  ? <span className="text-destructive">{error}</span>
+                  : result?.skipped
+                    ? (result.warning ?? '当前选区包含引用内容，已跳过改写；请仅选择需要润色的正文。')
+                    : (result?.text ?? '尚未生成改写结果')}
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onRetry} disabled={loading}>
+            <RefreshCwIcon data-icon="inline-start" />
+            重试
+          </Button>
+          <Button onClick={onApply} disabled={!canApply}>
+            替换到编辑器
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function TemplateDialog({
   open,
   onOpenChange,
@@ -247,10 +372,12 @@ function ContactPickerDialog({
   open,
   onOpenChange,
   onPick,
+  contacts,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onPick: (contact: { name: string; email: string }) => void
+  contacts: Array<{ id: string; name: string; email: string; company: string; groups: string[] }>
 }) {
   const [picked, setPicked] = useState<string[]>([])
   return (
@@ -261,6 +388,9 @@ function ContactPickerDialog({
           <DialogDescription>可多选联系人，添加到收件人。</DialogDescription>
         </DialogHeader>
         <div className="app-scroll flex max-h-72 flex-col gap-1 overflow-y-auto">
+          {contacts.length === 0 && (
+            <p className="py-6 text-center text-xs text-muted-foreground">通讯录中还没有可用联系人</p>
+          )}
           {contacts.map((c) => (
             <label
               key={c.id}
@@ -281,7 +411,7 @@ function ContactPickerDialog({
                 </span>
               </div>
               <Badge variant="outline" className="text-[10px]">
-                {c.groups[0]}
+                {c.groups[0] ?? '未分组'}
               </Badge>
             </label>
           ))}
@@ -355,6 +485,9 @@ export function ComposePage() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const mode = params.get('mode') ?? 'new'
+  const mailParam = params.get('mail')
+  const replyMode: ComposeReplyMode | null =
+    mode === 'reply' || mode === 'reply-all' || mode === 'forward' ? mode : null
   const ai = params.get('ai') === '1'
   const dialog = params.get('dialog')
   const failed = params.get('state') === 'send-failed'
@@ -379,7 +512,24 @@ export function ComposePage() {
   const [showCc, setShowCc] = useState(mode === 'reply-all' || paramCc.length > 0)
   const [showBcc, setShowBcc] = useState(paramBcc.length > 0)
   const [toInput, setToInput] = useState('')
+  const [ccInput, setCcInput] = useState('')
+  const [bccInput, setBccInput] = useState('')
   const [toInvalid, setToInvalid] = useState(false)
+  const [pickerContacts, setPickerContacts] = useState<
+    Array<{ id: string; name: string; email: string; company: string; groups: string[] }>
+  >(() =>
+    isMockSource
+      ? mockContacts
+          .filter((contact) => Boolean(contact.email))
+          .map((contact) => ({
+            id: contact.id,
+            name: contact.name,
+            email: contact.email,
+            company: contact.company,
+            groups: contact.groups,
+          }))
+      : [],
+  )
   const [subject, setSubject] = useState(
     paramSubject ??
       (mode === 'forward' ? mock.forwardSubject : mode === 'new' ? '' : mock.replySubject)
@@ -400,6 +550,12 @@ export function ComposePage() {
   const [templateOpen, setTemplateOpen] = useState(dialog === 'template')
   const [contactOpen, setContactOpen] = useState(dialog === 'contact')
   const [polishOpen, setPolishOpen] = useState(dialog === 'polish' && isMockSource)
+  const [polishText, setPolishText] = useState('')
+  const [polishAction, setPolishAction] = useState<LivePolishAction>('polish')
+  const [polishResult, setPolishResult] = useState<LivePolishResult | null>(null)
+  const [polishLoading, setPolishLoading] = useState(false)
+  const [polishError, setPolishError] = useState<string | null>(null)
+  const [polishRange, setPolishRange] = useState<{ from: number; to: number } | null>(null)
 
   // 本地草稿：真实落库（outbox.draft），可再次打开继续编辑
   const paramDraftId = params.get('draft')
@@ -410,6 +566,11 @@ export function ComposePage() {
   const [draftSaving, setDraftSaving] = useState(false)
   const [drafts, setDrafts] = useState<MailDraft[]>([])
   const [draftsOpen, setDraftsOpen] = useState(false)
+  const needsOriginal = !isMockSource && Boolean(mailParam) && replyMode !== null && !paramDraftId
+  const [originalLoading, setOriginalLoading] = useState(needsOriginal)
+  const [originalError, setOriginalError] = useState<string | null>(null)
+  const [originalReady, setOriginalReady] = useState(!needsOriginal)
+  const [originalReloadToken, setOriginalReloadToken] = useState(0)
 
   const title = useMemo(() => {
     if (mode === 'reply' || mode === 'reply-all') return mock.replyTitle || '回复'
@@ -446,6 +607,10 @@ export function ComposePage() {
   const persistDraft = async (silent: boolean) => {
     if (isMockSource) {
       if (!silent) toast.info('演示模式不写入本地草稿')
+      return
+    }
+    if (needsOriginal && !originalReady) {
+      if (!silent) toast.info(originalError ?? '原邮件仍在加载，完成后才能保存回复草稿')
       return
     }
     if (!accounts.length) {
@@ -507,6 +672,7 @@ export function ComposePage() {
   const applyDraft = (draft: MailDraft) => {
     setDraftId(draft.id)
     setDraftSavedAt(draft.updatedAt)
+    setAccountId(draft.accountId)
     setSubject(draft.subject)
     setTo(draft.to.map((email) => ({ name: email.split('@')[0], email })))
     setCc(draft.cc.map((email) => ({ name: email.split('@')[0], email })))
@@ -543,6 +709,8 @@ export function ComposePage() {
         if (!hit) return
         setDraftId(hit.id)
         setDraftSavedAt(hit.updatedAt)
+        setAccountId(hit.accountId)
+        if (useMailStore.getState().accounts.length === 0) void useMailStore.getState().loadMailbox()
         setSubject(hit.subject)
         setTo(hit.to.map((email) => ({ name: email.split('@')[0], email })))
         setCc(hit.cc.map((email) => ({ name: email.split('@')[0], email })))
@@ -556,6 +724,64 @@ export function ComposePage() {
       clearTimeout(timer)
     }
   }, [editor, paramDraftId, isMockSource])
+
+  // 真实模式回复/回复全部/转发：从原邮件加载收件人、主题、正文引用并回填编辑器。
+  // 加载完成前禁止编辑与发送，避免把空白模板误当成回复发出。
+  useEffect(() => {
+    if (!editor || !needsOriginal || !mailParam || !replyMode) return
+    let cancelled = false
+    setOriginalLoading(true)
+    setOriginalError(null)
+    setOriginalReady(false)
+    void (async () => {
+      try {
+        const [threadRes, accountsRes] = await Promise.all([
+          invoke('mail:getThread', { messageId: mailParam }),
+          invoke('accounts:list'),
+        ])
+        if (cancelled) return
+        if (!threadRes.ok) throw new Error(threadRes.message ?? '无法加载原邮件')
+        const original = threadRes.messages.find((item) => item.id === mailParam)
+        if (!original) throw new Error('原邮件不存在或已被删除')
+        const accountDtos = accountsRes.ok ? accountsRes.accounts : []
+        const storeAccounts = useMailStore.getState().accounts
+        const ownEmails = Array.from(
+          new Set(
+            [
+              ...accountDtos.map((item) => item.email),
+              ...storeAccounts.map((item) => item.email),
+            ].filter((value): value is string => Boolean(value)),
+          ),
+        )
+        if (storeAccounts.length === 0 && accountDtos.length > 0) {
+          void useMailStore.getState().loadMailbox()
+        }
+        const recipients = buildReplyRecipients(original, replyMode, ownEmails)
+        setAccountId(original.accountId)
+        setTo(recipients.to.map((item) => ({ name: item.name || item.email.split('@')[0], email: item.email })))
+        setCc(recipients.cc.map((item) => ({ name: item.name || item.email.split('@')[0], email: item.email })))
+        setBcc([])
+        setShowCc(recipients.cc.length > 0)
+        setSubject(buildComposeSubject(original.subject, replyMode))
+        editor.commands.setContent(buildQuotedReplyHtml(original, replyMode))
+        setOriginalReady(true)
+        setOriginalLoading(false)
+      } catch (error) {
+        if (cancelled) return
+        setOriginalError(error instanceof Error ? error.message : '无法加载原邮件')
+        setOriginalLoading(false)
+        setOriginalReady(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [editor, needsOriginal, mailParam, replyMode, originalReloadToken])
+
+  useEffect(() => {
+    if (!editor) return
+    editor.setEditable(!needsOriginal || originalReady)
+  }, [editor, needsOriginal, originalReady])
 
   const attachmentCheck = validateAttachments(attachments)
   const scheduleCheck = scheduled ? validateSendAt(sendAt) : { ok: true }
@@ -604,16 +830,62 @@ export function ComposePage() {
     toast.success('已清除选区格式')
   }
 
+  async function runPolish(action: LivePolishAction, text: string) {
+    setPolishAction(action)
+    setPolishLoading(true)
+    setPolishError(null)
+    try {
+      const res = await invoke('ai:mail:rewrite', { text, action })
+      if (!res.ok) {
+        setPolishResult(null)
+        setPolishError(res.message ?? 'AI 改写失败')
+        return
+      }
+      setPolishResult(res.result as LivePolishResult)
+    } catch {
+      setPolishResult(null)
+      setPolishError('无法连接本地服务，AI 改写失败')
+    } finally {
+      setPolishLoading(false)
+    }
+  }
+
   function openPolish() {
-    if (source !== 'mock') {
-      toast.info(
-        aiConfigured
-          ? 'AI 润色尚未接入真实模型，当前不会生成改写结果'
-          : '尚未配置 AI 服务，无法进行 AI 润色；可在设置 → AI 服务中配置'
-      )
+    if (source === 'mock') {
+      setPolishOpen(true)
       return
     }
+    if (!aiConfigured) {
+      toast.error('尚未配置 AI 服务，无法进行 AI 润色；可在设置 → AI 服务中配置')
+      return
+    }
+    if (!editor) return
+    const { from, to } = editor.state.selection
+    const selected = from !== to ? editor.state.doc.textBetween(from, to, '\n').trim() : ''
+    const text = selected || htmlToPlainText(editor.getHTML()).trim()
+    if (!text) {
+      toast.error('当前正文为空，无法进行 AI 润色')
+      return
+    }
+    setPolishText(text)
+    setPolishRange(selected ? { from, to } : null)
+    setPolishAction('polish')
+    setPolishResult(null)
+    setPolishError(null)
     setPolishOpen(true)
+    void runPolish('polish', text)
+  }
+
+  function applyPolish() {
+    if (!editor || !polishResult || polishResult.skipped || polishLoading) return
+    const html = plainTextToHtml(polishResult.text)
+    if (polishRange) {
+      editor.chain().focus().deleteRange(polishRange).insertContent(html).run()
+    } else {
+      editor.commands.setContent(html)
+    }
+    setPolishOpen(false)
+    toast.success('已替换到编辑器，可 Ctrl+Z 撤销')
   }
 
   function addRecipient() {
@@ -634,6 +906,52 @@ export function ComposePage() {
     setToInvalid(false)
   }
 
+  function addCcRecipient() {
+    const raw = ccInput.trim()
+    if (!raw) return
+    if (!isValidEmail(raw)) {
+      toast.error('抄送邮箱格式不正确')
+      return
+    }
+    setCc((prev) => (prev.some((item) => item.email === raw) ? prev : [...prev, { name: raw.split('@')[0], email: raw }]))
+    setCcInput('')
+  }
+
+  function addBccRecipient() {
+    const raw = bccInput.trim()
+    if (!raw) return
+    if (!isValidEmail(raw)) {
+      toast.error('密送邮箱格式不正确')
+      return
+    }
+    setBcc((prev) => (prev.some((item) => item.email === raw) ? prev : [...prev, { name: raw.split('@')[0], email: raw }]))
+    setBccInput('')
+  }
+
+  async function openContactPicker() {
+    if (source === 'live') {
+      try {
+        const res = await invoke('contacts:list', {})
+        if (res.ok) {
+          setPickerContacts(
+            res.contacts
+              .filter((contact) => contact.emails.length > 0)
+              .map((contact) => ({
+                id: contact.id,
+                name: contact.name || contact.emails[0],
+                email: contact.emails[0],
+                company: contact.company,
+                groups: contact.groups.map((group) => group.name),
+              })),
+          )
+        }
+      } catch {
+        toast.error('无法读取通讯录')
+      }
+    }
+    setContactOpen(true)
+  }
+
   function addAttachment() {
     if (!isMockSource || !mock.extraAttachment) {
       toast.info('本地附件选择尚未接入真实文件对话框')
@@ -652,6 +970,10 @@ export function ComposePage() {
   }
 
   async function send() {
+    if (needsOriginal && !originalReady) {
+      toast.error(originalError ?? '正在加载原邮件，请稍候再发送')
+      return
+    }
     if (!validation.canSend) {
       const firstReason = validation.reasons[0] ?? '请检查邮件内容'
       if (firstReason.includes('收件人')) setToInvalid(true)
@@ -830,6 +1152,29 @@ export function ComposePage() {
               </AlertDescription>
             </Alert>
           )}
+          {originalLoading && (
+            <Alert className="m-3 mb-0">
+              <Spinner data-icon="inline-start" />
+              <AlertTitle>正在加载原邮件…</AlertTitle>
+              <AlertDescription>
+                正在读取原邮件的收件人、主题与正文引用，加载完成前无法编辑或发送。
+              </AlertDescription>
+            </Alert>
+          )}
+          {originalError && (
+            <Alert variant="destructive" className="m-3 mb-0">
+              <AlertTitle>无法加载原邮件</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center gap-2">
+                <span>{originalError}。为避免误发空白回复，当前已暂停编辑与发送。</span>
+                <Button variant="outline" size="xs" onClick={() => setOriginalReloadToken((value) => value + 1)}>
+                  重试
+                </Button>
+                <Button variant="ghost" size="xs" onClick={() => navigate('/mail')}>
+                  返回邮件
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
 
           <div className="flex flex-col gap-2 border-b px-4 py-3">
             <div className="flex items-center gap-2 text-sm">
@@ -859,9 +1204,11 @@ export function ComposePage() {
                   </SelectGroup>
                 </SelectContent>
               </Select>
-              <span className="ml-auto text-[11px] text-muted-foreground">
-                回复 / 转发将自动引用原文
-              </span>
+              {replyMode && mailParam && (
+                <span className="ml-auto text-[11px] text-muted-foreground">
+                  回复 / 转发将自动引用原文
+                </span>
+              )}
             </div>
 
             <div className="flex items-start gap-2 text-sm">
@@ -907,7 +1254,7 @@ export function ComposePage() {
                   <Button variant="ghost" size="xs" onClick={() => setShowBcc((v) => !v)}>
                     密送
                   </Button>
-                  <Button variant="ghost" size="xs" onClick={() => setContactOpen(true)}>
+                  <Button variant="ghost" size="xs" onClick={() => void openContactPicker()}>
                     <UsersIcon data-icon="inline-start" />
                     通讯录
                   </Button>
@@ -931,20 +1278,18 @@ export function ComposePage() {
                       </button>
                     </span>
                   ))}
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={!mock.ccSuggestion.email}
-                    onClick={() => {
-                      const suggestion = mock.ccSuggestion
-                      if (!suggestion.email) return
-                      setCc((p) =>
-                        p.some((x) => x.email === suggestion.email) ? p : [...p, suggestion]
-                      )
+                  <Input
+                    value={ccInput}
+                    onChange={(event) => setCcInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ',' || event.key === ';') {
+                        event.preventDefault()
+                        addCcRecipient()
+                      }
                     }}
-                  >
-                    + 添加抄送人
-                  </Button>
+                    placeholder="输入抄送邮箱，Enter 确认"
+                    className="h-7 min-w-44 flex-1 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0"
+                  />
                 </div>
               </div>
             )}
@@ -960,20 +1305,18 @@ export function ComposePage() {
                       </button>
                     </span>
                   ))}
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={!mock.bccSuggestion.email}
-                    onClick={() => {
-                      const suggestion = mock.bccSuggestion
-                      if (!suggestion.email) return
-                      setBcc((p) =>
-                        p.some((x) => x.email === suggestion.email) ? p : [...p, suggestion]
-                      )
+                  <Input
+                    value={bccInput}
+                    onChange={(event) => setBccInput(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ',' || event.key === ';') {
+                        event.preventDefault()
+                        addBccRecipient()
+                      }
                     }}
-                  >
-                    + 添加密送人
-                  </Button>
+                    placeholder="输入密送邮箱，Enter 确认"
+                    className="h-7 min-w-44 flex-1 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0"
+                  />
                 </div>
               </div>
             )}
@@ -1001,8 +1344,10 @@ export function ComposePage() {
           {ai && source === 'live' && aiConfigured && !useAiFixture && (
             <div className="flex flex-wrap items-center gap-2 border-b bg-warning/10 px-4 py-1.5 text-xs">
               <SparklesIcon className="size-3.5 text-muted-foreground" />
-              <span className="font-medium">AI 草稿生成尚未接入写信流程</span>
-              <span className="text-muted-foreground">系统不会用示例内容冒充 AI 结果。</span>
+              <span className="font-medium">AI 草稿可从邮件阅读区「AI 回复」生成</span>
+              <span className="text-muted-foreground">
+                生成后点「插入编辑器」会作为本地草稿打开；当前写信页不提供一键生成，也不会用示例内容冒充 AI 结果。
+              </span>
             </div>
           )}
           {useAiFixture && (
@@ -1239,12 +1584,12 @@ export function ComposePage() {
                 variant="outline"
                 size="sm"
                 onClick={() => void persistDraft(false)}
-                disabled={draftSaving}
+                disabled={draftSaving || (needsOriginal && !originalReady)}
               >
                 {draftSaving ? <Spinner data-icon="inline-start" /> : null}
                 保存草稿
               </Button>
-              <Button size="sm" onClick={send} disabled={sending}>
+              <Button size="sm" onClick={send} disabled={sending || (needsOriginal && !originalReady)}>
                 {sending ? <Spinner data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
                 发送
               </Button>
@@ -1261,11 +1606,27 @@ export function ComposePage() {
       <ContactPickerDialog
         open={contactOpen}
         onOpenChange={setContactOpen}
+        contacts={pickerContacts}
         onPick={(c) =>
           setTo((prev) => (prev.some((x) => x.email === c.email) ? prev : [...prev, c]))
         }
       />
-      <PolishDialog open={polishOpen} onOpenChange={setPolishOpen} />
+      {isMockSource ? (
+        <PolishDialog open={polishOpen} onOpenChange={setPolishOpen} />
+      ) : (
+        <LivePolishDialog
+          open={polishOpen}
+          onOpenChange={setPolishOpen}
+          text={polishText}
+          action={polishAction}
+          result={polishResult}
+          loading={polishLoading}
+          error={polishError}
+          onActionChange={(action) => void runPolish(action, polishText)}
+          onRetry={() => void runPolish(polishAction, polishText)}
+          onApply={applyPolish}
+        />
+      )}
       <Dialog open={draftsOpen} onOpenChange={setDraftsOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>

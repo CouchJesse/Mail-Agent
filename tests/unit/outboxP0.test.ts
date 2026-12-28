@@ -117,14 +117,18 @@ describe('P0-3 队列驱动（调度器）', () => {
     expect(outbox.get(id).state).toBe('sent')
   })
 
-  it('recoverStuck 把崩溃后滞留在 sending 的记录复位为 retry_wait', async () => {
+  it('recoverStuck 把崩溃后滞留在 sending 的记录转为 maybe_sent，不自动重投', async () => {
     const id = outbox.enqueue('a1', draft)
     outbox.claimDue()
     expect(outbox.get(id).state).toBe('sending')
-    const scheduler = new OutboxScheduler(outbox, () => ({ send: async () => ({ messageId: 'r' }) }), { stuckTimeoutMs: 60_000 })
+    const send = vi.fn(async () => ({ messageId: 'r' }))
+    const scheduler = new OutboxScheduler(outbox, () => ({ send }), { stuckTimeoutMs: 60_000 })
 
     expect(scheduler.recoverStuck(clock + 10_000)).toBe(0)
     expect(scheduler.recoverStuck(clock + 120_000)).toBe(1)
-    expect(outbox.get(id)).toMatchObject({ state: 'retry_wait', next_attempt_at: clock })
+    expect(outbox.get(id)).toMatchObject({ state: 'maybe_sent', next_attempt_at: null })
+    expect(outbox.get(id)?.last_error).toContain('结果未知')
+    expect(await scheduler.tick()).toBe(0)
+    expect(send).not.toHaveBeenCalled()
   })
 })

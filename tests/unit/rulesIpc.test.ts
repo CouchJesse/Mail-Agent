@@ -146,8 +146,8 @@ describe('规则 IPC', () => {
     expect(after.ok && after.hits).toEqual([])
 
     db.prepare(
-      `INSERT INTO insight_feedback_samples(id, insight_id, verdict, insight_type, title, detail, citations_json, created_at)
-       VALUES ('s1', 'i1', 'useful', 'category', '标题', '详情', '[]', 1)`,
+      `INSERT INTO ai_correction_samples(id, message_id, original_category, corrected_category, original_importance, corrected_importance, snippet, created_at)
+       VALUES ('s1', NULL, '通知', '待处理', '中', '高', '摘要', 1)`,
     ).run()
     const samples = await handlers['rules:clearSamples']({})
     expect(samples.ok && samples.cleared).toBe(1)

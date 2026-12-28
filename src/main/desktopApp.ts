@@ -30,6 +30,7 @@ import {
 } from './windowOptions'
 import { DB_FILE_NAME } from '../shared/app'
 import type { EmlOpenPayload, PrintEmailRequest, PrintEmailResponse } from '../shared/ipcContracts'
+import type { CalendarReminder } from '../shared/p6Contracts'
 import { findEmlArgument, readEmlPayload } from './emlFile'
 import { createIpcSenderGuard, isAllowedRendererUrl } from './ipc/senderGuard'
 import { createFileSyncLog } from './services/sync/SyncLog'
@@ -123,6 +124,17 @@ function notifyNewMail(input: { count?: number; from?: string; subject?: string 
   if (captureHooks || !Notification.isSupported()) return
   const copy = formatNewMailNotification(input)
   const notification = new Notification({ title: copy.title, body: copy.body })
+  notification.on('click', () => showMainWindow())
+  notification.show()
+}
+
+function notifyCalendarReminder(reminder: CalendarReminder): void {
+  if (captureHooks || !Notification.isSupported()) return
+  const start = new Date(reminder.startAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const notification = new Notification({
+    title: `日程提醒：${reminder.title}`,
+    body: `${start} 开始${reminder.location ? ` · ${reminder.location}` : ''}`,
+  })
   notification.on('click', () => showMainWindow())
   notification.show()
 }
@@ -449,8 +461,13 @@ async function setupIpc(): Promise<void> {
     },
     notify: notifyNewMail,
     printEmail,
-    // 发件箱调度：定时推进 scheduled/retry_wait，并复位崩溃后滞留的 sending
+    // 发件箱调度：定时推进 scheduled/retry_wait；崩溃滞留的 sending 转为 maybe_sent 等待人工确认
     outboxScheduler: {},
+    // 后台收信与待回写重试：托盘常驻时也按间隔检查新邮件并触发系统通知
+    backgroundSync: {},
+    // 日历提醒：到点通过系统通知展示，并按 occurrenceKey+remindAt 持久化去重
+    reminderScheduler: {},
+    notifyCalendarReminder,
     emitAgentEvent: (event) => {
       const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
       if (win && !win.isDestroyed()) win.webContents.send('agent:event', event)

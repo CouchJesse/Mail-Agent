@@ -98,6 +98,65 @@ export class PendingOpsService {
     })
   }
 
+  /**
+   * 撤销已删除邮件。
+   * - 删除操作尚未回写（pending/failed）：取消该删除操作并只恢复本地，服务器端邮件仍在原目录。
+   * - 删除操作已经回写：先记录当前（垃圾箱）目录与新 UID，再恢复本地并加入反向 moved 操作。
+   * 返回的 opId 为 0 表示没有新的远端回写需要排队。
+   */
+  restore(
+    accountId: string,
+    messageId: string,
+    destinationFolderId: string,
+  ): { opId: number; canceledDeleteOps: number } {
+    return this.db.transaction(() => {
+      const message = this.db
+        .prepare('SELECT id FROM messages WHERE id = ? AND account_id = ?')
+        .get(messageId, accountId) as { id: string } | undefined
+      if (!message) throw new Error('邮件不存在或已被永久删除，无法撤销删除')
+      const destination = this.db
+        .prepare('SELECT remote_path FROM folders WHERE id = ? AND account_id = ?')
+        .get(destinationFolderId, accountId) as { remote_path: string | null } | undefined
+      if (!destination) throw new Error('原目录已不存在，无法撤销删除')
+
+      const now = this.now()
+      // 尚未成功回写的删除操作可以先取消；本地恢复后服务器仍处于原目录，不需要反向 MOVE。
+      const deleteOps = this.db
+        .prepare(
+          "SELECT id FROM pending_ops WHERE account_id = ? AND message_id = ? AND op_type = 'deleted' AND status IN ('pending', 'failed') ORDER BY id DESC",
+        )
+        .all(accountId, messageId) as Array<{ id: number }>
+      if (deleteOps.length > 0) {
+        const placeholders = deleteOps.map(() => '?').join(',')
+        this.db
+          .prepare(`DELETE FROM pending_ops WHERE id IN (${placeholders})`)
+          .run(...deleteOps.map((op) => op.id))
+        this.write.restoreMessage(messageId, destinationFolderId)
+        return { opId: 0, canceledDeleteOps: deleteOps.length }
+      }
+
+      // 删除已回写：必须在本地迁移前记录当前所在的垃圾箱目录与最新 UID。
+      const source = this.sourceLocation(messageId)
+      this.write.restoreMessage(messageId, destinationFolderId)
+      const destinationRemotePath = destination.remote_path
+      if (!source || destinationRemotePath == null || source.remotePath === destinationRemotePath) {
+        return { opId: 0, canceledDeleteOps: 0 }
+      }
+      const payload = {
+        folderId: destinationFolderId,
+        sourceUid: source.uid,
+        sourceFolderRemotePath: source.remotePath,
+      }
+      const result = this.db
+        .prepare(
+          `INSERT INTO pending_ops(account_id, message_id, op_type, payload_json, attempts, next_attempt_at, status, created_at, updated_at)
+           VALUES (?, ?, 'moved', ?, 0, ?, 'pending', ?, ?)`,
+        )
+        .run(accountId, messageId, JSON.stringify(payload), now, now, now)
+      return { opId: Number(result.lastInsertRowid), canceledDeleteOps: 0 }
+    })()
+  }
+
   // 永久删除（清空已删除 / 单封永久删除）：本地行会被删除，因此把服务端定位信息写进 payload，
   // 回写时不再依赖 messages 行，确保服务器侧真正 expunge，避免下次同步又把邮件拉回来
   enqueuePurge(
@@ -317,11 +376,29 @@ export class PendingOpsService {
     return row.c > 0
   }
 
+  /** 是否存在尚未成功回写的操作（含失败待人工处理），用于永久删除前 fail-closed 判断。 */
+  hasUnfinishedForMessage(messageId: string): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS c FROM pending_ops WHERE message_id = ? AND op_type IN ('moved', 'deleted', 'purged') AND status IN ('pending', 'failed')",
+      )
+      .get(messageId) as { c: number }
+    return row.c > 0
+  }
+
   // 指定目录下还有多少封邮件的操作尚未回写（用于清空回收站前先回写）
   countPendingInFolder(accountId: string, folderId: string): number {
     const row = this.db
       .prepare(`SELECT COUNT(*) AS c FROM pending_ops p JOIN messages m ON m.id = p.message_id
         WHERE p.account_id = ? AND p.status = 'pending' AND m.folder_id = ?`)
+      .get(accountId, folderId) as { c: number }
+    return row.c
+  }
+
+  countUnfinishedInFolder(accountId: string, folderId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM pending_ops p JOIN messages m ON m.id = p.message_id
+        WHERE p.account_id = ? AND p.op_type IN ('moved', 'deleted') AND p.status IN ('pending', 'failed') AND m.folder_id = ?`)
       .get(accountId, folderId) as { c: number }
     return row.c
   }

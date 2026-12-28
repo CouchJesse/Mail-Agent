@@ -299,3 +299,95 @@ describe('aggregate / listResources / getEntityOverview', () => {
     expect(() => query.getAttachmentTexts({ ids: ['missing'], scope: { accountIds: ['a1'] } })).toThrow(/范围|OUT_OF_SCOPE/)
   })
 })
+
+describe('Agent scope isolation (P0-04)', () => {
+  it('sender 条件不能借助 OR 优先级绕过 scope', async () => {
+    addMessage('m-a1', 'A1', 'A1 body', {
+      accountId: 'a1',
+      folderId: 'f1',
+      from: { name: 'Alice', email: 'alice@example.com' },
+      sentAt: clock - 1000,
+    })
+    addMessage('m-a2', 'A2', 'A2 body', {
+      accountId: 'a2',
+      folderId: 'f2',
+      from: { name: '王敏', email: 'wang@example.com' },
+      sentAt: clock - 1000,
+    })
+    const query = new QueryService(db, { now: () => clock })
+
+    const scoped = await query.searchMessages({
+      query: '',
+      scope: { accountIds: ['a1'] },
+      filters: { sender: '王敏' },
+    })
+    expect(scoped.data).toHaveLength(0)
+
+    const allAccounts = await query.searchMessages({
+      query: '',
+      scope: { accountIds: ['a1', 'a2'] },
+      filters: { sender: '王敏' },
+    })
+    expect(allAccounts.data.map((item) => item.id)).toEqual(['m-a2'])
+  })
+
+  it('event/insight 聚合与 topic/report 概览只返回 scope 内完整资源', () => {
+    addMessage('m1', 'A1', 'A1 body', { accountId: 'a1', folderId: 'f1', sentAt: clock - 2000 })
+    addMessage('m2', 'A2', 'A2 body', { accountId: 'a2', folderId: 'f2', sentAt: clock - 1000 })
+    const insertTopic = db.prepare(
+      "INSERT INTO topics(id, title, summary, start_at, end_at, participants_json, keywords_json, user_renamed, pinned, created_at) VALUES (?, ?, ?, ?, ?, '[]', '[]', 0, 0, 1)",
+    )
+    insertTopic.run('tp1', '事件一', '仅 A1', clock - 7_200_000, clock - 2000)
+    insertTopic.run('tp2', '事件二', '仅 A2', clock - 7_200_000, clock - 1000)
+    insertTopic.run('tp3', '跨账号事件', 'A1+A2', clock - 7_200_000, clock - 1000)
+    const insertTopicMessage = db.prepare(
+      'INSERT INTO topic_messages(topic_id, message_id, added_by, thread_id, created_at) VALUES (?, ?, ?, ?, 1)',
+    )
+    insertTopicMessage.run('tp1', 'm1', 'auto', 't-m1')
+    insertTopicMessage.run('tp2', 'm2', 'auto', 't-m2')
+    insertTopicMessage.run('tp3', 'm1', 'auto', 't-m1')
+    insertTopicMessage.run('tp3', 'm2', 'auto', 't-m2')
+
+    const citation = (messageId: string) =>
+      JSON.stringify([{ n: 1, messageId, subject: messageId, from: 'sender', sentAt: clock - 1000 }])
+    const insertReport = db.prepare(
+      "INSERT INTO reports(id, type, title, scope_json, content_markdown, citations_json, insight_ids_json, source_count, status, created_at, updated_at) VALUES (?, 'event', ?, '{}', '', ?, '[]', 1, 'done', 1, 1)",
+    )
+    insertReport.run('r1', 'A1 报告', citation('m1'))
+    insertReport.run('r2', 'A2 报告', citation('m2'))
+    insertReport.run('r3', '跨账号报告', JSON.stringify([
+      { n: 1, messageId: 'm1', subject: 'm1', from: 'sender', sentAt: clock - 2000 },
+      { n: 2, messageId: 'm2', subject: 'm2', from: 'sender', sentAt: clock - 1000 },
+    ]))
+    const insertInsight = db.prepare(
+      "INSERT INTO insights(id, type, title, detail, priority, citations_json, source, status, created_at) VALUES (?, 'risk', ?, 'detail', 'high', ?, 'rule', 'open', 1)",
+    )
+    insertInsight.run('i1', 'A1 洞察', citation('m1'))
+    insertInsight.run('i2', 'A2 洞察', citation('m2'))
+    insertInsight.run('i3', '跨账号洞察', JSON.stringify([
+      { n: 1, messageId: 'm1', subject: 'm1', from: 'sender', sentAt: clock - 2000 },
+      { n: 2, messageId: 'm2', subject: 'm2', from: 'sender', sentAt: clock - 1000 },
+    ]))
+
+    const query = new QueryService(db, { now: () => clock })
+    const event = query.aggregate({ dimension: 'event', scope: { accountIds: ['a1'] } })
+    expect(event.data.topics?.map((topic) => topic.id)).toEqual(['tp1'])
+    const insight = query.aggregate({ dimension: 'insight', scope: { accountIds: ['a1'] } })
+    expect(insight.data.insights?.map((item) => item.id)).toEqual(['i1'])
+
+    const topicOverview = query.getEntityOverview({
+      type: 'topic',
+      idOrName: '事件',
+      scope: { accountIds: ['a1'] },
+    })
+    expect(topicOverview.data.topics.map((topic) => topic.id)).toEqual(['tp1'])
+    expect(topicOverview.data.reports.map((report) => report.id)).toEqual(['r1'])
+
+    const reportOverview = query.getEntityOverview({
+      type: 'report',
+      idOrName: '报告',
+      scope: { accountIds: ['a1'] },
+    })
+    expect(reportOverview.data.reports.map((report) => report.id)).toEqual(['r1'])
+  })
+})

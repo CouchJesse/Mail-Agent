@@ -7,7 +7,10 @@ import type { MailWriteService } from '../data-access/MailWriteService'
 import { refreshThread, resolveThread } from './ThreadResolver'
 
 export interface Pop3SyncCredentials { username: string; password: string }
-export interface Pop3SyncOptions { now?: () => number }
+export interface Pop3SyncOptions {
+  now?: () => number
+  onMessagesIngested?: (messageIds: string[]) => void
+}
 
 export interface Pop3SyncResult {
   status: 'ok' | 'auth_failed' | 'offline'
@@ -23,6 +26,7 @@ const DAY_MS = 86_400_000
 
 export class Pop3SyncService {
   private readonly now: () => number
+  private readonly onMessagesIngested?: (messageIds: string[]) => void
 
   constructor(
     private readonly db: Database.Database,
@@ -31,6 +35,7 @@ export class Pop3SyncService {
     options: Pop3SyncOptions = {},
   ) {
     this.now = options.now ?? Date.now
+    this.onMessagesIngested = options.onMessagesIngested
   }
 
   async syncAccount(accountId: string, client: Pop3ClientLike, creds: Pop3SyncCredentials): Promise<Pop3SyncResult> {
@@ -59,6 +64,7 @@ export class Pop3SyncService {
     let added = 0
     let skipped = 0
     const deleteIndexes: number[] = []
+    const newMessageIds: string[] = []
 
     try {
       if (uidlList) {
@@ -67,8 +73,10 @@ export class Pop3SyncService {
           const raw = await client.retr(entry.index)
           const parsed = await this.parse(raw)
           const stored = this.persist(accountId, folderId, entry.uid, raw.length, parsed, now)
-          if (stored) added += 1
-          else skipped += 1
+          if (stored) {
+            added += 1
+            newMessageIds.push(stored)
+          } else skipped += 1
           if (account.pop3_retention === 'delete_now') deleteIndexes.push(entry.index)
         }
         if (account.pop3_retention === 'delete_now') {
@@ -91,9 +99,19 @@ export class Pop3SyncService {
           const uid = `idx:${index}:${parsed.messageId ?? ''}`
           if (known.has(uid)) { skipped += 1; continue }
           const stored = this.persist(accountId, folderId, uid, raw.length, parsed, now)
-          if (stored) added += 1
-          else skipped += 1
+          if (stored) {
+            added += 1
+            newMessageIds.push(stored)
+          } else skipped += 1
           if (account.pop3_retention === 'delete_now') deleteIndexes.push(index)
+        }
+      }
+
+      if (newMessageIds.length > 0) {
+        try {
+          this.onMessagesIngested?.(newMessageIds)
+        } catch {
+          // 自动规则/标签异常不能回滚已完成的邮件入库。
         }
       }
 
@@ -112,7 +130,7 @@ export class Pop3SyncService {
     }
   }
 
-  private persist(accountId: string, folderId: string, uid: string, rawBytes: number, parsed: ParseTaskResult, now: number): boolean {
+  private persist(accountId: string, folderId: string, uid: string, rawBytes: number, parsed: ParseTaskResult, now: number): string | null {
     const sentAt = parsed.date ?? now
     if (parsed.messageId) {
       const duplicate = this.db
@@ -120,9 +138,10 @@ export class Pop3SyncService {
         .get(accountId, parsed.messageId, sentAt, rawBytes) as { id: string } | undefined
       if (duplicate) {
         this.recordUid(accountId, uid, parsed.messageId, now)
-        return false
+        return null
       }
     }
+    const messageId = `pop3:${accountId}:${uid}`
     const threadId = resolveThread(this.db, accountId, {
       messageId: parsed.messageId,
       inReplyTo: parsed.inReplyTo,
@@ -136,7 +155,7 @@ export class Pop3SyncService {
     })
     this.db.transaction(() => {
       this.write.upsertMessage({
-        id: `pop3:${accountId}:${uid}`,
+        id: messageId,
         accountId,
         folderId,
         threadId,
@@ -161,7 +180,7 @@ export class Pop3SyncService {
       this.recordUid(accountId, uid, parsed.messageId ?? null, now)
     })()
     refreshThread(this.db, threadId)
-    return true
+    return messageId
   }
 
   private recordUid(accountId: string, uid: string, messageId: string | null, now: number): void {

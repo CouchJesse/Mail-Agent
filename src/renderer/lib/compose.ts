@@ -1,4 +1,4 @@
-import type { SendQueueRequest } from '../../shared/ipcContracts'
+import type { MailAddressDto, SendQueueRequest } from '../../shared/ipcContracts'
 
 export const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024
 
@@ -164,4 +164,112 @@ export function preserveDraftOnFailure(draft: ComposeDraft, error: string): Fail
     error,
     retryable: true,
   }
+}
+
+export type ComposeReplyMode = 'reply' | 'reply-all' | 'forward'
+
+export interface ReplySourceMessage {
+  from: MailAddressDto
+  to: MailAddressDto[]
+  cc: MailAddressDto[]
+  subject: string
+  bodyText?: string | null
+  bodyHtml?: string | null
+  sentAt?: number
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function formatAddress(address: MailAddressDto): string {
+  const name = address.name.trim()
+  const email = address.email.trim()
+  if (!name || name.toLowerCase() === email.toLowerCase()) return email
+  return `${name} <${email}>`
+}
+
+function formatAddressList(addresses: MailAddressDto[]): string {
+  return addresses.map(formatAddress).filter(Boolean).join(', ')
+}
+
+export function buildComposeSubject(subject: string, mode: ComposeReplyMode): string {
+  const base = subject.trim().replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/i, '').trim()
+  if (!base) return mode === 'forward' ? 'Fwd:' : 'Re:'
+  return `${mode === 'forward' ? 'Fwd' : 'Re'}: ${base}`
+}
+
+/**
+ * 计算回复/全部回复/转发的收件人与抄送。
+ * - 回复：优先回复原发件人；若原邮件是自己发出的，则回复原收件人。
+ * - 全部回复：在回复目标之外，带上原 To/Cc 中的其他地址，并排除自己的地址与重复项。
+ * - 转发：不预填收件人。
+ */
+export function buildReplyRecipients(
+  original: ReplySourceMessage,
+  mode: ComposeReplyMode,
+  ownEmails: string[],
+): { to: MailAddressDto[]; cc: MailAddressDto[] } {
+  if (mode === 'forward') return { to: [], cc: [] }
+  const own = new Set(
+    ownEmails
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean),
+  )
+  const seen = new Set<string>()
+  const eligible = (address: MailAddressDto | undefined): address is MailAddressDto => {
+    if (!address) return false
+    const key = address.email.trim().toLowerCase()
+    return Boolean(key) && !own.has(key) && !seen.has(key)
+  }
+  const add = (address: MailAddressDto): MailAddressDto => {
+    const email = address.email.trim()
+    seen.add(email.toLowerCase())
+    return { name: address.name.trim(), email }
+  }
+
+  // 回复原发件人；若原邮件由自己发出（或 from 缺失），则回复原 To 中第一个非自己地址。
+  let primary: MailAddressDto | null = eligible(original.from) ? add(original.from) : null
+  if (!primary) {
+    const fallback = [...original.to, ...original.cc].find((item) => eligible(item))
+    primary = fallback ? add(fallback) : null
+  }
+  if (!primary) return { to: [], cc: [] }
+  if (mode === 'reply') return { to: [primary], cc: [] }
+
+  const cc: MailAddressDto[] = []
+  for (const address of [...original.to, ...original.cc]) {
+    if (eligible(address)) cc.push(add(address))
+  }
+  return { to: [primary], cc }
+}
+
+export function buildQuotedReplyHtml(original: ReplySourceMessage, mode: ComposeReplyMode): string {
+  const text =
+    (original.bodyText ?? '').trim() ||
+    htmlToPlainText(original.bodyHtml ?? '') ||
+    '（原邮件正文为空或尚未加载）'
+  const sentAt = original.sentAt ? new Date(original.sentAt) : null
+  const dateText =
+    sentAt && Number.isFinite(sentAt.getTime())
+      ? sentAt.toLocaleString('zh-CN', { hour12: false })
+      : ''
+  const headerLines = [
+    mode === 'forward' ? '---------- 转发邮件 ----------' : '---------- 原始邮件 ----------',
+    `发件人: ${formatAddress(original.from)}`,
+    ...(dateText ? [`发送时间: ${dateText}`] : []),
+    `主题: ${original.subject}`,
+    `收件人: ${formatAddressList(original.to)}`,
+    ...(original.cc.length > 0 ? [`抄送: ${formatAddressList(original.cc)}`] : []),
+    '',
+  ]
+  const quoteLines = [...headerLines, ...text.split(/\r?\n/)].map(
+    (line) => `<p>${line ? escapeHtml(line) : '<br/>'}</p>`,
+  )
+  const quote = `<blockquote>${quoteLines.join('')}</blockquote>`
+  return mode === 'forward' ? `<p><br/></p>${quote}` : `<p>你好：</p><p><br/></p>${quote}`
 }

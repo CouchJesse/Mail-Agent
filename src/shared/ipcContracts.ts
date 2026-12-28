@@ -1,6 +1,8 @@
 import type { IpcChannel } from './ipcChannels'
 import type { ConnectivityResult } from '../main/adapters/connectivity'
 import type { SearchItem, SearchResult } from '../main/services/SearchService'
+import type { SingleSummaryResult, ThreadSummaryResult } from '../main/services/ai/summaryService'
+import type { GenerateReplyResult, RewriteSelectionResult } from '../main/services/ai/draftService'
 import type {
   AiAvailabilityDto,
   AiListModelsResult,
@@ -506,6 +508,19 @@ export interface DraftDto {
   updatedAt: number
 }
 
+export interface TodoItemDto {
+  id: string
+  title: string
+  dueAt: number | null
+  priority: 'high' | 'medium' | 'low'
+  status: 'open' | 'done'
+  note: string | null
+  sourceMessageId: string | null
+  sourceSubject: string | null
+  createdAt: number
+  updatedAt: number
+}
+
 export interface IpcResponseMap {
   'accounts:list': IpcResult<{ accounts: AccountDto[] }>
   'accounts:save': IpcResult<{ account: AccountDto }>
@@ -550,6 +565,9 @@ export interface IpcResponseMap {
   'ai:routes:set': IpcResult<{ route: AiTaskRouteDto }>
   'ai:settings:get': IpcResult<{ settings: AiSettingsDto }>
   'ai:settings:set': IpcResult<{ settings: AiSettingsDto }>
+  'ai:mail:summary': IpcResult<{ result: SingleSummaryResult | ThreadSummaryResult }>
+  'ai:mail:rewrite': IpcResult<{ result: RewriteSelectionResult }>
+  'ai:mail:draftReply': IpcResult<{ result: GenerateReplyResult }>
   'agent:sessions': IpcResult<{ sessions: import('./agentContracts').AgentSessionDto[] }>
   'agent:session:get': IpcResult<import('./agentContracts').AgentSessionDetail>
   'agent:session:update': IpcResult<{ session: import('./agentContracts').AgentSessionDto }>
@@ -600,6 +618,10 @@ export interface IpcResponseMap {
   'calendar:icsPreview': IpcResult<import('./p6Contracts').IcsParseResult>
   'calendar:icsApply': IpcResult<{ result: import('./p6Contracts').IcsApplyResult }>
   'calendar:reminders': IpcResult<{ reminders: import('./p6Contracts').CalendarReminder[] }>
+  'todos:list': IpcResult<{ todos: TodoItemDto[] }>
+  'todos:create': IpcResult<{ todo: TodoItemDto }>
+  'todos:update': IpcResult<{ todo: TodoItemDto }>
+  'todos:delete': IpcResult<{ deleted: boolean }>
   'settings:get': IpcResult<SettingsGetResponse>
   'settings:set': IpcResult
   'app:notify': IpcResult

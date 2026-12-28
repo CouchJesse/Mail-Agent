@@ -123,8 +123,18 @@ export function OutboxDialog({
             : await invoke('send:cancel', { id })
       if (!res.ok) {
         toast.error(res.message ?? '操作失败')
+      } else if (action === 'retry') {
+        const state = 'state' in res ? res.state : undefined
+        const error = 'error' in res ? res.error : undefined
+        if (state === 'sent') {
+          toast.success('已重新发送')
+        } else if (state === 'maybe_sent') {
+          toast.warning('发送结果待确认，请核对已发送后再决定是否重发')
+        } else {
+          toast.error(`重试未成功：${error ?? `当前状态 ${state ?? '未知'}`}`)
+        }
       } else {
-        toast.success(action === 'cancel' ? '已取消，转为草稿' : action === 'confirm' ? '已确认发出' : '已重新发送')
+        toast.success(action === 'cancel' ? '已取消，转为草稿' : '已确认发出')
       }
       await load()
       notifyOutboxChanged()

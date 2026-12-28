@@ -99,4 +99,52 @@ describe('RRule 解析与窗口展开', () => {
     expect(yearly.map((item) => new Date(item.startAt).getFullYear())).toEqual([2024, 2025, 2026, 2027, 2028])
     expect(yearly.map((item) => new Date(item.startAt).getDate())).toEqual([29, 28, 28, 28, 29])
   })
+
+  it('WEEKLY 的 BYDAY 会展开同一周内多个候选日并按 COUNT 截断', () => {
+    const startAt = local(2026, 12, 22, 10) // 周二
+    const result = expandRRule({
+      startAt,
+      endAt: startAt + 3_600_000,
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6',
+      windowFrom: local(2026, 12, 1),
+      windowTo: local(2027, 2, 1),
+    })
+    expect(
+      result.map((item) => {
+        const date = new Date(item.startAt)
+        return `${date.getMonth() + 1}-${date.getDate()}`
+      }),
+    ).toEqual(['12-22', '12-23', '12-28', '12-30', '1-4', '1-6'])
+    expect(result.every((item) => new Date(item.startAt).getHours() === 10)).toBe(true)
+    expect(result.every((item) => item.endAt - item.startAt === 3_600_000)).toBe(true)
+  })
+
+  it('WEEKLY BYDAY 在窄窗口内仍按完整序列计算 COUNT 与窗口', () => {
+    const startAt = local(2026, 12, 22, 10)
+    const result = expandRRule({
+      startAt,
+      endAt: startAt + 3_600_000,
+      rrule: 'FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6',
+      windowFrom: local(2026, 12, 28),
+      windowTo: local(2027, 1, 1),
+    })
+    expect(result.map((item) => new Date(item.startAt).getDate())).toEqual([28, 30])
+  })
+
+  it('DAILY BYDAY 作为星期过滤，且不重复输出 DTSTART', () => {
+    const startAt = local(2026, 12, 22, 10) // 周二
+    const result = expandRRule({
+      startAt,
+      endAt: startAt + 3_600_000,
+      rrule: 'FREQ=DAILY;BYDAY=MO,WE,FR;COUNT=5',
+      windowFrom: local(2026, 12, 1),
+      windowTo: local(2027, 1, 1),
+    })
+    expect(
+      result.map((item) => {
+        const date = new Date(item.startAt)
+        return `${date.getMonth() + 1}-${date.getDate()}`
+      }),
+    ).toEqual(['12-22', '12-23', '12-25', '12-28', '12-30'])
+  })
 })

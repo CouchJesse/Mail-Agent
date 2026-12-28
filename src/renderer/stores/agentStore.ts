@@ -55,6 +55,7 @@ export interface AgentStoreState {
   lastSend: { text: string; thinking: { enabled: boolean; depth: 'shallow' | 'medium' | 'deep' } } | null
   completedUnreadSessionIds: string[]
   initialize: (options?: { skipAutoSelect?: boolean; preferredSessionId?: string | null }) => Promise<void>
+  refreshAiAvailability: () => Promise<void>
   loadSessions: (options?: { selectFirst?: boolean }) => Promise<void>
   selectSession: (sessionId: string) => Promise<void>
   refreshDetail: () => Promise<void>
@@ -162,6 +163,19 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         : undefined
       await get().selectSession(preferred?.id ?? sessions[0].id)
     }
+  },
+
+  refreshAiAvailability: async () => {
+    const aiRes = await invoke('ai:test').catch(() => null)
+    const aiAvailability: AgentAiAvailability | null =
+      aiRes && aiRes.ok
+        ? {
+            configured: aiRes.configured,
+            providerName: aiRes.providerName,
+            model: aiRes.model,
+          }
+        : null
+    set({ noAi: !aiRes || !aiRes.ok || !aiRes.configured, aiAvailability })
   },
 
   loadSessions: async (options = {}) => {

@@ -228,7 +228,7 @@ export function createImapFlowClient(config: ImapAdapterConfig): ImapClientLike 
       return mapped
     },
     messageDelete: async (range, options) => {
-      await flow.messageDelete(range, options as never)
+      return await flow.messageDelete(range, options as never)
     },
     search: async (query, options) => await flow.search(query as never, options as never),
     fetch: (range, query, options) => flow.fetch(range, query as never, options as never) as unknown as AsyncIterable<ImapFetchMessage>,
@@ -349,7 +349,8 @@ export class ImapAdapter {
     const uid = this.requireUid(target)
     await client.openFolder(this.requireFolderPath(target))
     if (!client.messageDelete) throw new Error('当前 IMAP 客户端不支持永久删除回写')
-    await client.messageDelete(String(uid), { uid: true })
+    const result = await client.messageDelete(String(uid), { uid: true })
+    if (result === false) throw new Error('服务端未确认永久删除（EXPUNGE 失败）')
   }
 
   private async applyFlags(target: RemoteOpTarget, mode: 'add' | 'remove', label: string, flag = '\\Seen'): Promise<void> {
@@ -358,7 +359,8 @@ export class ImapAdapter {
     await client.openFolder(this.requireFolderPath(target))
     const apply = mode === 'add' ? client.messageFlagsAdd : client.messageFlagsRemove
     if (!apply) throw new Error(`当前 IMAP 客户端不支持${label}回写`)
-    await apply.call(client, String(uid), [flag], { uid: true })
+    const result = await apply.call(client, String(uid), [flag], { uid: true })
+    if (result === false) throw new Error(`服务端未确认${label}回写（STORE 失败）`)
   }
 
   private requireUid(target: RemoteOpTarget): number {
@@ -391,6 +393,28 @@ export class ImapAdapter {
       result.push(normalizeEnvelope(message))
     }
     return result
+  }
+
+  /**
+   * 历史邮件回填：取 UID 小于 beforeUid 的最近 limit 封（按 UID 升序返回）。
+   * 使用服务端 UID 搜索找出全部 UID，仅抓取需要的一小段信封，避免每次拉整个邮箱。
+   */
+  async fetchOlder(folder: string, beforeUid: number, limit: number): Promise<RemoteEnvelope[]> {
+    const client = await this.connectedClient()
+    await client.openFolder(folder)
+    if (!client.search) return []
+    const uids = await client.search({ all: true }, { uid: true })
+    if (!uids || uids.length === 0) return []
+    const older = uids
+      .filter((uid) => uid < beforeUid)
+      .sort((a, b) => a - b)
+      .slice(-Math.max(1, limit))
+    if (older.length === 0) return []
+    const result: RemoteEnvelope[] = []
+    for await (const message of client.fetch(older.join(','), ENVELOPE_QUERY, { uid: true })) {
+      result.push(normalizeEnvelope(message))
+    }
+    return result.sort((a, b) => a.uid - b.uid)
   }
 
   async fetchRawBody(folder: string, uid: number): Promise<{ raw: Buffer; oversized: boolean }> {

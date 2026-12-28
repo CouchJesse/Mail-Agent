@@ -62,6 +62,7 @@ import type {
   CalendarOccurrence,
   IcsParseResult,
 } from '../../../shared/p6Contracts'
+import type { TodoItemDto } from '../../../shared/ipcContracts'
 
 function defaultEventStart(dayTimestamp?: number): number {
   const base = startOfDay(dayTimestamp ?? Date.now())
@@ -604,6 +605,12 @@ export function CalendarPageLive() {
   const [icsDialogOpen, setIcsDialogOpen] = useState(false)
   const [calendarDialogOpen, setCalendarDialogOpen] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
+  const [todos, setTodos] = useState<TodoItemDto[]>([])
+  const [todoDialogOpen, setTodoDialogOpen] = useState(false)
+  const [todoTitle, setTodoTitle] = useState('')
+  const [todoDue, setTodoDue] = useState('')
+  const [todoPriority, setTodoPriority] = useState<'high' | 'medium' | 'low'>('medium')
+  const [todoBusy, setTodoBusy] = useState(false)
 
   useEffect(() => {
     const dialog = params.get('dialog')
@@ -653,7 +660,68 @@ export function CalendarPageLive() {
     }
   }, [view, anchor, refreshTick])
 
+  useEffect(() => {
+    let cancelled = false
+    void invoke('todos:list', { status: 'all' }).then((response) => {
+      if (cancelled || !response.ok) return
+      setTodos(response.todos)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [refreshTick])
+
   const reload = () => setRefreshTick((tick) => tick + 1)
+
+  async function toggleTodo(todo: TodoItemDto) {
+    const response = await invoke('todos:update', {
+      id: todo.id,
+      status: todo.status === 'open' ? 'done' : 'open',
+    })
+    if (!response.ok) {
+      toast.error(response.message ?? '更新待办失败')
+      return
+    }
+    setTodos((prev) => prev.map((item) => (item.id === todo.id ? response.todo : item)))
+  }
+
+  async function handleCreateTodo() {
+    const title = todoTitle.trim()
+    if (!title) {
+      toast.error('请输入待办标题')
+      return
+    }
+    setTodoBusy(true)
+    try {
+      const response = await invoke('todos:create', {
+        title,
+        dueAt: todoDue ? parseDateTimeLocal(todoDue) : null,
+        priority: todoPriority,
+      })
+      if (!response.ok) {
+        toast.error(response.message ?? '创建待办失败')
+        return
+      }
+      setTodos((prev) => [response.todo, ...prev])
+      setTodoTitle('')
+      setTodoDue('')
+      setTodoPriority('medium')
+      setTodoDialogOpen(false)
+      toast.success('待办已创建')
+    } finally {
+      setTodoBusy(false)
+    }
+  }
+
+  async function handleDeleteTodo(todo: TodoItemDto) {
+    const response = await invoke('todos:delete', { id: todo.id })
+    if (!response.ok) {
+      toast.error(response.message ?? '删除待办失败')
+      return
+    }
+    setTodos((prev) => prev.filter((item) => item.id !== todo.id))
+    toast.success('待办已删除')
+  }
 
   const today = Date.now()
   const grouped = useMemo(() => groupOccurrencesByDay(occurrences), [occurrences])
@@ -724,6 +792,10 @@ export function CalendarPageLive() {
             <Button variant="outline" size="sm" onClick={() => setCalendarDialogOpen(true)}>
               <CalendarPlusIcon data-icon="inline-start" />
               新建日历
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setTodoDialogOpen(true)}>
+              <PlusIcon data-icon="inline-start" />
+              新建待办
             </Button>
             <Button size="sm" onClick={() => openNewEvent()}>
               <PlusIcon data-icon="inline-start" />
@@ -808,6 +880,69 @@ export function CalendarPageLive() {
           </Alert>
         )}
         {loading && <p className="p-4 text-xs text-muted-foreground">正在加载日历…</p>}
+
+        <Card size="sm" className="mb-3">
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center gap-2 text-xs">
+              待办
+              <Badge variant="secondary" className="text-[10px]">
+                未完成 {todos.filter((todo) => todo.status === 'open').length} / 共 {todos.length}
+              </Badge>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-1.5">
+            {todos.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                暂无待办。可在邮件摘要、报告、Agent 或上方「新建待办」中创建。
+              </p>
+            ) : (
+              todos.slice(0, 8).map((todo) => (
+                <div key={todo.id} className="flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
+                  <Checkbox
+                    checked={todo.status === 'done'}
+                    onCheckedChange={() => void toggleTodo(todo)}
+                    aria-label={`${todo.status === 'done' ? '标记为未完成' : '完成待办'}：${todo.title}`}
+                  />
+                  <span className={cn('min-w-0 flex-1 truncate', todo.status === 'done' && 'text-muted-foreground line-through')}>
+                    {todo.title}
+                  </span>
+                  {todo.priority === 'high' && (
+                    <Badge variant="destructive" className="text-[10px]">
+                      高
+                    </Badge>
+                  )}
+                  {todo.dueAt && (
+                    <span className="shrink-0 text-[10px] text-muted-foreground">
+                      {new Date(todo.dueAt).toLocaleString('zh-CN', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })}
+                    </span>
+                  )}
+                  {todo.sourceSubject && (
+                    <span className="hidden max-w-40 truncate text-[10px] text-muted-foreground md:inline">
+                      来源：{todo.sourceSubject}
+                    </span>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`删除待办 ${todo.title}`}
+                    onClick={() => void handleDeleteTodo(todo)}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </div>
+              ))
+            )}
+            {todos.length > 8 && (
+              <p className="text-[10px] text-muted-foreground">仅显示前 8 项；已完成待办可在上方勾选恢复。</p>
+            )}
+          </CardContent>
+        </Card>
 
         {!loading && view === 'month' && (
           <div className="overflow-hidden rounded-xl border bg-card">
@@ -1046,6 +1181,64 @@ export function CalendarPageLive() {
         onOpenChange={setCalendarDialogOpen}
         onCreated={(calendar) => setCalendars((prev) => [...prev, calendar])}
       />
+      <Dialog open={todoDialogOpen} onOpenChange={setTodoDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>新建待办</DialogTitle>
+            <DialogDescription>待办仅保存在本机，可设置优先级与截止时间。</DialogDescription>
+          </DialogHeader>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="todo-title">标题</FieldLabel>
+              <Input
+                id="todo-title"
+                value={todoTitle}
+                maxLength={200}
+                onChange={(event) => setTodoTitle(event.target.value)}
+                placeholder="例如：回复客户报价确认邮件"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void handleCreateTodo()
+                  }
+                }}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="todo-due">截止时间（可选）</FieldLabel>
+              <Input
+                id="todo-due"
+                type="datetime-local"
+                value={todoDue}
+                onChange={(event) => setTodoDue(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel>优先级</FieldLabel>
+              <Select value={todoPriority} onValueChange={(value) => setTodoPriority(value as 'high' | 'medium' | 'low')}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="high">高</SelectItem>
+                    <SelectItem value="medium">中</SelectItem>
+                    <SelectItem value="low">低</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+          </FieldGroup>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTodoDialogOpen(false)} disabled={todoBusy}>
+              取消
+            </Button>
+            <Button onClick={() => void handleCreateTodo()} disabled={todoBusy || !todoTitle.trim()}>
+              {todoBusy ? '创建中…' : '创建待办'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

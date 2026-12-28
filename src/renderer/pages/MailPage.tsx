@@ -97,7 +97,11 @@ function buildListRequest(key: string, sort: MailSort, cursor?: string | null) {
   }
   if (cursor) payload.cursor = cursor
   const parsed = parseFolderKey(key)
-  if (parsed.kind === 'account') payload.accountId = parsed.accountId
+  if (parsed.kind === 'all') payload.inboxOnly = true
+  if (parsed.kind === 'account') {
+    payload.accountId = parsed.accountId
+    payload.inboxOnly = true
+  }
   if (parsed.kind === 'folder') {
     payload.accountId = parsed.accountId
     payload.folderId = parsed.folderId

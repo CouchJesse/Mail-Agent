@@ -671,7 +671,8 @@ export class QueryService {
       const conditions = [sql.where]
       const params: Record<string, unknown> = { ...sql.params }
       if (filters.sender) {
-        conditions.push("LOWER(COALESCE(json_extract(m.from_json, '$[0].email'), '')) LIKE @senderLike OR LOWER(COALESCE(json_extract(m.from_json, '$[0].name'), '')) LIKE @senderLike")
+        // 必须整体加括号：否则 OR 会绕过 scope 以及其他 AND 条件（只按发件人姓名命中即可越界）。
+        conditions.push("(LOWER(COALESCE(json_extract(m.from_json, '$[0].email'), '')) LIKE @senderLike OR LOWER(COALESCE(json_extract(m.from_json, '$[0].name'), '')) LIKE @senderLike)")
         params.senderLike = `%${filters.sender.trim().toLowerCase()}%`
       }
       if (filters.unreadOnly) conditions.push("COALESCE(json_extract(m.flags, '$.seen'), 0) = 0")
@@ -822,10 +823,14 @@ export class QueryService {
         )
       }
       if (input.dimension === 'event') {
-        const topics = this.loadTopics()
+        const scopedIds = this.scopedMessageIds(scope)
+        const topics = this.loadTopics().filter((topic) => this.topicWithinScope(topic, scopedIds))
         return this.envelope({ ...base, topics }, topics.length, truncated, truncated)
       }
-      const insights = this.loadInsights({})
+      const scopedIds = this.scopedMessageIds(scope)
+      const insights = this.loadInsights({}).filter((insight) =>
+        this.citationsWithinScope(insight.citations, scopedIds),
+      )
       return this.envelope({ ...base, insights }, insights.length, truncated, truncated)
     })
   }
@@ -994,6 +999,7 @@ export class QueryService {
         )
         .all(sql.params) as CardRow[]
       const cards = rows.map(mapCardRow)
+      const scopedIds = this.scopedMessageIds(input.scope)
       const type = input.type
       const needle = input.idOrName.trim().toLowerCase()
       let matched = cards
@@ -1005,7 +1011,9 @@ export class QueryService {
       } else if (type === 'label') {
         matched = cards.filter((card) => card.labels.some((label) => label.toLowerCase() === needle))
       } else if (type === 'topic') {
-        const topics = this.loadTopics().filter((topic) => topic.id === input.idOrName || topic.title.toLowerCase().includes(needle))
+        const topics = this.loadTopics()
+          .filter((topic) => this.topicWithinScope(topic, scopedIds))
+          .filter((topic) => topic.id === input.idOrName || topic.title.toLowerCase().includes(needle))
         const topicIds = new Set(topics.flatMap((topic) => topic.threads.flatMap((thread) => thread.messageIds)))
         matched = cards.filter((card) => topicIds.has(card.id))
         return this.envelope(
@@ -1020,13 +1028,15 @@ export class QueryService {
             recent: matched.slice(0, 10),
             topics,
             todos: this.listTodosForMessageIds(matched.map((card) => card.id)),
-            reports: this.listReportSummaries(),
+            reports: this.listReportSummaries(scopedIds),
           },
           matched.length,
           matched.length > 10,
         )
       } else if (type === 'report') {
-        const reports = this.listReportSummaries().filter((report) => report.id === input.idOrName || report.title.toLowerCase().includes(needle))
+        const reports = this.listReportSummaries(scopedIds).filter(
+          (report) => report.id === input.idOrName || report.title.toLowerCase().includes(needle),
+        )
         return this.envelope(
           {
             type,
@@ -1099,11 +1109,35 @@ export class QueryService {
     }))
   }
 
-  private listReportSummaries(): AgentEntityOverview['reports'] {
+  private scopedMessageIds(scope: AgentScope | undefined): Set<string> {
+    const sql = buildScopeSql(scope, { now: this.now() })
     const rows = this.db
-      .prepare('SELECT id, title, type, created_at FROM reports ORDER BY created_at DESC LIMIT 50')
-      .all() as Array<{ id: string; title: string; type: string; created_at: number }>
-    return rows.map((row) => ({ id: row.id, title: row.title, type: row.type, createdAt: row.created_at }))
+      .prepare(`SELECT m.id FROM messages m WHERE ${sql.where}`)
+      .all(sql.params) as Array<{ id: string }>
+    return new Set(rows.map((row) => row.id))
+  }
+
+  private topicWithinScope(topic: AggregationTopicDto, scopedIds: Set<string>): boolean {
+    const messageIds = topic.threads.flatMap((thread) => thread.messageIds)
+    return messageIds.length > 0 && messageIds.every((id) => scopedIds.has(id))
+  }
+
+  private citationsWithinScope(citations: AgentCitation[], scopedIds: Set<string>): boolean {
+    return citations.length > 0 && citations.every((citation) => scopedIds.has(citation.messageId))
+  }
+
+  private listReportSummaries(scopedIds?: Set<string>): AgentEntityOverview['reports'] {
+    const rows = this.db
+      .prepare('SELECT id, title, type, created_at, citations_json FROM reports ORDER BY created_at DESC LIMIT 50')
+      .all() as Array<{ id: string; title: string; type: string; created_at: number; citations_json: string }>
+    return rows
+      .filter((row) => {
+        if (!scopedIds) return true
+        // 报告可能引用多封邮件：只有引用全部属于当前范围时才暴露报告摘要，避免跨账号泄露。
+        const citations = parseJson<AgentCitation[]>(row.citations_json, [])
+        return this.citationsWithinScope(citations, scopedIds)
+      })
+      .map((row) => ({ id: row.id, title: row.title, type: row.type, createdAt: row.created_at }))
   }
 
   listResources(input: {

@@ -294,6 +294,21 @@ export class LabelService {
     return this.providers.getAiSettings().correctionEnabled
   }
 
+  /** 读取规则页的 AI 置信度阈值（0–100 存于 rules.aiThreshold；缺省 60）。 */
+  private confidenceThreshold(): number {
+    const raw = this.readSetting<number>('rules.aiThreshold', LABEL_CONFIDENCE_THRESHOLD * 100)
+    const numeric = typeof raw === 'number' && Number.isFinite(raw) ? raw : LABEL_CONFIDENCE_THRESHOLD * 100
+    const normalized = numeric > 1 ? numeric / 100 : numeric
+    return Math.min(1, Math.max(0, normalized))
+  }
+
+  /** 应用重启后回收中断的标签任务，避免长期停留在 running。 */
+  recoverInterrupted(): number {
+    return this.db
+      .prepare("UPDATE ai_jobs SET status = 'queued', updated_at = ? WHERE type = 'label' AND status = 'running'")
+      .run(this.now()).changes
+  }
+
   enqueue(messageIds: string[], options: LabelEnqueueOptions = {}): LabelEnqueueResult {
     const skipped: LabelEnqueueSkipped[] = []
     if (!this.isAutoLabelEnabled()) {
@@ -453,7 +468,7 @@ export class LabelService {
           continue
         }
         const value = outcome.value
-        if (value.confidence < LABEL_CONFIDENCE_THRESHOLD) {
+        if (value.confidence < this.confidenceThreshold()) {
           results.push(this.applyNeedsReview(message, value, outcome.retries))
         } else {
           results.push(
@@ -797,7 +812,7 @@ export class LabelService {
       'JSON 结构：{ "category": "待处理|需回复|通知|账单|会议|推广|其他", "importance": "高|中|低", "confidence": 0.0-1.0, "reason": "判断依据短句（不超过 60 字）" }',
       '分类说明：待处理=需要我处理或跟进；需回复=需要我回复；通知=系统或事务通知；账单=账单/发票/付款；会议=会议邀请或日程；推广=营销推广；其他=无法归类。',
       '重要度说明：高=紧急且重要或涉及截止与金额；中=需要关注但不紧急；低=可忽略或群发。',
-      `置信度低于 ${LABEL_CONFIDENCE_THRESHOLD} 时会被标记为待人工判断，请不要虚报置信度。`,
+      `置信度低于 ${this.confidenceThreshold()} 时会被标记为待人工判断，请不要虚报置信度。`,
     ]
     if (samples.length > 0) {
       lines.push('', '用户历史修正样例（请参考以贴合用户分类习惯）：')

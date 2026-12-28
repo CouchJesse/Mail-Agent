@@ -173,11 +173,15 @@ export class OutboxService {
     return result.changes > 0
   }
 
-  // 把长时间停留在 sending 的记录复位（进程崩溃/断网后没有驱动），交给下一轮调度重新投递
+  // 崩溃/强退后滞留的 sending 不能自动重投：服务器可能已经收下邮件。
+  // 统一转为 maybe_sent，等待用户在发件箱核对后显式确认或重发。
   releaseStuckSending(before: number): number {
+    const now = this.now()
     const result = this.db
-      .prepare("UPDATE outbox SET state = 'retry_wait', next_attempt_at = ?, updated_at = ? WHERE state = 'sending' AND updated_at <= ?")
-      .run(this.now(), this.now(), before)
+      .prepare(
+        "UPDATE outbox SET state = 'maybe_sent', last_error = COALESCE(last_error, ?), next_attempt_at = NULL, updated_at = ? WHERE state = 'sending' AND updated_at <= ?",
+      )
+      .run('上次发送过程中断，结果未知，请核对已发送或收件方后确认', now, before)
     return result.changes
   }
 

@@ -38,12 +38,17 @@ import type { PendingOpsService } from '../services/sync/PendingOpsService'
 import { PendingOpsService as PendingOpsServiceImpl } from '../services/sync/PendingOpsService'
 import type { MoveOutcome, RemoteOpTarget } from '../services/sync/PendingOpsService'
 import { PendingOpsSyncTrigger } from '../services/sync/PendingOpsSyncTrigger'
+import {
+  BackgroundSyncScheduler,
+  type BackgroundSyncSchedulerOptions,
+} from '../services/sync/BackgroundSyncScheduler'
 import type { SyncLogEntry } from '../services/sync/SyncLog'
 import { MailWriteService as MailWriteServiceImpl } from '../services/data-access/MailWriteService'
 import { SearchService } from '../services/SearchService'
 import type { VaultService } from '../security/vault'
 import type { MailCredentials } from '../adapters/connectivity'
 import { ProviderService, ProviderServiceError } from '../services/ai/providerService'
+import { LabelService } from '../services/ai/labelService'
 import { SemanticSearchService } from '../services/ai/semanticSearch'
 import { UsageService } from '../services/ai/usageService'
 import { AttachmentExtractService } from '../services/ai/attachmentExtract'
@@ -76,7 +81,11 @@ import { RuleError } from '../services/rules/RuleEngine'
 import { RuleService } from '../services/rules/RuleService'
 import { ContactError, ContactsService } from '../services/contacts/ContactsService'
 import { CalendarError, CalendarService } from '../services/calendar/CalendarService'
-import type { RuleRunEvent } from '../../shared/p6Contracts'
+import {
+  CalendarReminderScheduler,
+  type CalendarReminderSchedulerOptions,
+} from '../services/calendar/CalendarReminderScheduler'
+import type { CalendarReminder, RuleRunEvent } from '../../shared/p6Contracts'
 import { normalizeExternalHttpUrl } from '../externalLinks'
 import { MailContextMenuService } from '../services/mail/MailContextMenuService'
 import { AccountManagementError, AccountManagementService } from '../services/accounts/AccountManagementService'
@@ -110,6 +119,11 @@ export interface IpcHandlerDeps {
   outbox?: OutboxService
   // 传入即启用发件箱调度器（桌面端启用，单测不传以避免定时器泄漏）
   outboxScheduler?: OutboxSchedulerOptions
+  // 传入即启用后台收信 / 待回写重试调度器（桌面端启用，单测不传）
+  backgroundSync?: BackgroundSyncSchedulerOptions
+  // 传入即启用日历提醒调度器（桌面端启用，单测不传）
+  reminderScheduler?: CalendarReminderSchedulerOptions
+  notifyCalendarReminder?: (reminder: CalendarReminder) => void
   pendingOps?: PendingOpsService
   search?: SearchService
   ai?: ProviderService
@@ -325,6 +339,7 @@ const accountAuditQuerySchema = z.object({
 const listMessagesSchema = z.object({
   accountId: z.string().min(1).max(200).optional(),
   folderId: z.string().min(1).max(200).optional(),
+  inboxOnly: z.boolean().optional(),
   smartView: z.enum(['all', 'unread', 'starred', 'important', 'action', 'attachment']).optional(),
   label: z.string().min(1).max(100).optional(),
   query: z.string().max(500).optional(),
@@ -463,6 +478,27 @@ const settingsGetSchema = z.object({ key: z.string().min(1).max(120) })
 const settingsSetSchema = z.object({ key: z.string().min(1).max(120), value: z.unknown() })
 
 const aiUsageSchema = z.object({ period: z.enum(['today', '7d', 'month']).optional() })
+
+const aiMailSummarySchema = z.object({
+  messageId: z.string().min(1).max(200).optional(),
+  threadId: z.string().min(1).max(200).optional(),
+  force: z.boolean().optional(),
+})
+
+const aiMailRewriteSchema = z.object({
+  text: z.string().min(1).max(10_000),
+  action: z.enum(['polish', 'more_formal', 'more_concise', 'expand', 'restructure', 'translate_en', 'translate_zh']),
+  includeQuotes: z.boolean().optional(),
+})
+
+const aiMailDraftReplySchema = z.object({
+  threadId: z.string().min(1).max(200),
+  points: z.string().max(2000).optional(),
+  tone: z.enum(['formal', 'friendly', 'concise', 'assertive', 'diplomatic']).optional(),
+  length: z.enum(['short', 'medium', 'long']).optional(),
+  language: z.enum(['auto', 'zh', 'en']).optional(),
+  includeOriginal: z.boolean().optional(),
+})
 
 const aiProviderSaveSchema = z.object({
   id: z.string().min(1).max(200).optional(),
@@ -756,6 +792,52 @@ const calendarIcsApplySchema = z.object({
 })
 const calendarRemindersSchema = z.object({ now: z.number().finite().optional() })
 
+const todoListSchema = z.object({ status: z.enum(['all', 'open', 'done']).optional() })
+const todoCreateSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  dueAt: z.number().int().nullable().optional(),
+  priority: z.enum(['high', 'medium', 'low']).optional(),
+  note: z.string().max(2000).optional(),
+  sourceMessageId: z.string().min(1).max(200).nullable().optional(),
+})
+const todoUpdateSchema = z.object({
+  id: z.string().min(1).max(200),
+  title: z.string().trim().min(1).max(200).optional(),
+  dueAt: z.number().int().nullable().optional(),
+  priority: z.enum(['high', 'medium', 'low']).optional(),
+  status: z.enum(['open', 'done']).optional(),
+  note: z.string().max(2000).nullable().optional(),
+})
+const todoDeleteSchema = z.object({ id: z.string().min(1).max(200) })
+
+interface TodoRow {
+  id: string
+  title: string
+  due_at: number | null
+  priority: string
+  status: string
+  note: string | null
+  source_message_id: string | null
+  source_subject?: string | null
+  created_at: number
+  updated_at: number
+}
+
+function toTodoItemDto(row: TodoRow) {
+  return {
+    id: row.id,
+    title: row.title,
+    dueAt: row.due_at,
+    priority: (row.priority === 'high' || row.priority === 'low' ? row.priority : 'medium') as 'high' | 'medium' | 'low',
+    status: (row.status === 'done' ? 'done' : 'open') as 'open' | 'done',
+    note: row.note,
+    sourceMessageId: row.source_message_id,
+    sourceSubject: row.source_subject ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
 function calendarFailure(error: unknown): IpcFailure {
   if (error instanceof CalendarError) {
     return {
@@ -950,8 +1032,39 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   const query = deps.query ?? new QueryService(db, { now, semantic: semanticService })
   const mailOps = new MailOpsService(db, write, { pending: pendingOps, now })
   const ruleService = deps.rules ?? new RuleService(db, mailOps, { now })
+  const labelService = ai ? new LabelService(db, { providers: ai, now }) : undefined
   const contactsService = deps.contacts ?? new ContactsService(db, { now })
   const calendarService = deps.calendar ?? new CalendarService(db, { now })
+  if (deps.reminderScheduler && deps.notifyCalendarReminder) {
+    const reminderScheduler = new CalendarReminderScheduler(
+      {
+        dueReminders: (nowMs) => calendarService.dueReminders(nowMs),
+        onReminder: (reminder) => deps.notifyCalendarReminder?.(reminder),
+        readDelivered: () => {
+          const row = db
+            .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+            .get('calendar.reminderDelivered') as { value_json: string } | undefined
+          if (!row?.value_json) return {}
+          try {
+            const parsed = JSON.parse(row.value_json) as unknown
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, number>)
+              : {}
+          } catch {
+            return {}
+          }
+        },
+        writeDelivered: (records) => {
+          db.prepare(
+            'INSERT INTO app_settings(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+          ).run('calendar.reminderDelivered', JSON.stringify(records))
+        },
+        now,
+      },
+      deps.reminderScheduler,
+    )
+    reminderScheduler.start()
+  }
   const activeRuleRuns = new Map<string, AbortController>()
   const actions = deps.actions ?? new AgentActionService(db, query, mailOps, { now })
   const draftService = ai ? new DraftService(db, { providers: ai, now }) : undefined
@@ -1083,6 +1196,70 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     flushTrigger.schedule(accountId)
   }
 
+  let labelDrain: Promise<void> | null = null
+  const drainLabelQueue = (): void => {
+    if (!labelService || labelDrain) return
+    labelDrain = labelService
+      .processQueue()
+      .then(() => undefined)
+      .catch((error) => {
+        logSync({
+          scope: 'sync',
+          accountId: 'system',
+          message: `AI 自动标签队列处理失败：${error instanceof Error ? error.message : String(error)}`,
+        })
+      })
+      .finally(() => {
+        labelDrain = null
+      })
+  }
+
+  // 新邮件入库后统一执行：自动规则 →（未被停止处理跳过时）AI 自动标签队列。
+  // RuleService 以 rule_hits 做消息级幂等；LabelService 以 message_ai_meta / ai_jobs 去重。
+  const processNewMessages = (accountId: string, messageIds: string[]): void => {
+    if (messageIds.length === 0) return
+    const labelCandidateIds: string[] = []
+    let queuedPendingOps = false
+    for (const messageId of messageIds) {
+      try {
+        const ruleResult = ruleService.executeForMessage(messageId)
+        if (ruleResult.actions.some((action) => action.ok)) queuedPendingOps = true
+        if (!ruleResult.aiSkipped) labelCandidateIds.push(messageId)
+      } catch (error) {
+        // 单封规则失败不能阻断收信或其他邮件的自动标签。
+        logSync({
+          scope: 'sync',
+          accountId,
+          message: `自动规则执行失败：${error instanceof Error ? error.message : String(error)}`,
+        })
+        labelCandidateIds.push(messageId)
+      }
+    }
+    if (queuedPendingOps) schedulePendingFlush(accountId)
+    if (!labelService || labelCandidateIds.length === 0) return
+    try {
+      const enqueued = labelService.enqueue(labelCandidateIds)
+      if (enqueued.jobIds.length > 0) drainLabelQueue()
+    } catch (error) {
+      logSync({
+        scope: 'sync',
+        accountId,
+        message: `AI 自动标签入队失败：${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+
+  if (labelService) {
+    // 进程崩溃可能遗留 running 的标签任务；启动时回收，并继续处理已有 queued 任务。
+    labelService.recoverInterrupted()
+    if (deps.outboxScheduler) {
+      const pendingJobs = db
+        .prepare("SELECT COUNT(*) AS c FROM ai_jobs WHERE type = 'label' AND status = 'queued'")
+        .get() as { c: number }
+      if (pendingJobs.c > 0) drainLabelQueue()
+    }
+  }
+
   // 把本地排队中的已读/星标/移动/删除操作回写服务端；失败保留队列并记录日志与告警
   const flushPendingOps = async (account: AccountRow, adapter: ImapSyncClientLike): Promise<void> => {
     const accountId = account.id
@@ -1179,7 +1356,13 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           password: secret.password,
           timeoutMs: 20_000,
         })
-        const sync = new SyncService(db, write, { now, sleep: async () => {}, maxAttempts: 1, initialLimit: 200 })
+        const sync = new SyncService(db, write, {
+          now,
+          sleep: async () => {},
+          maxAttempts: 1,
+          initialLimit: 500,
+          onMessagesIngested: (ids) => processNewMessages(account.id, ids),
+        })
         try {
           // 先回写本地排队的操作，再拉取服务端状态，避免刚标记的已读被云端旧状态覆盖
           await flushPendingOps(account, adapter)
@@ -1214,7 +1397,10 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           security: normalizeSecurity(account.pop3_security),
           timeoutMs: 20_000,
         })
-        const service = new Pop3SyncService(db, write, (raw) => runParseTask(raw), { now })
+        const service = new Pop3SyncService(db, write, (raw) => runParseTask(raw), {
+          now,
+          onMessagesIngested: (ids) => processNewMessages(account.id, ids),
+        })
         const result = await service.syncAccount(account.id, client, { username, password: secret.password })
         return { ...base, status: result.status, added: result.added, ...(result.error ? { error: result.error } : {}) }
       }
@@ -1228,6 +1414,63 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         "UPDATE accounts SET status = CASE WHEN status = 'syncing' THEN 'offline' ELSE status END, syncing_progress = NULL, updated_at = ? WHERE id = ?",
       ).run(now(), account.id)
     }
+  }
+
+  if (deps.backgroundSync) {
+    const backgroundScheduler = new BackgroundSyncScheduler(
+      {
+        listEnabledAccountIds: () =>
+          (
+            db
+              .prepare(
+                "SELECT id FROM accounts WHERE enabled = 1 AND removed_at IS NULL AND type IN ('imap', 'pop3') ORDER BY is_default DESC, created_at ASC",
+              )
+              .all() as Array<{ id: string }>
+          ).map((row) => row.id),
+        syncAccount: async (accountId) => {
+          const account = getAccountRow(accountId)
+          if (!account) return { status: 'error', added: 0, error: '账号不存在' }
+          return await syncAccountRow(account)
+        },
+        onNewMail: (accountId, result) => {
+          const latest = db
+            .prepare('SELECT subject, from_json FROM messages WHERE account_id = ? ORDER BY received_at DESC, rowid DESC LIMIT 1')
+            .get(accountId) as { subject: string; from_json: string } | undefined
+          const sender = latest ? parseAddressList(latest.from_json)[0] : undefined
+          const from = sender ? sender.name || sender.email : ''
+          deps.notify?.({
+            count: result.added,
+            ...(from ? { from } : {}),
+            ...(latest?.subject ? { subject: latest.subject } : {}),
+          })
+        },
+        listPendingOpsAccountIds: () =>
+          (
+            db
+              .prepare(
+                `SELECT DISTINCT p.account_id AS accountId
+                 FROM pending_ops p JOIN accounts a ON a.id = p.account_id
+                 WHERE p.status = 'pending'
+                   AND (p.next_attempt_at IS NULL OR p.next_attempt_at <= ?)
+                   AND a.type = 'imap' AND a.enabled = 1 AND a.removed_at IS NULL
+                   AND a.imap_host IS NOT NULL AND a.imap_port IS NOT NULL`,
+              )
+              .all(now()) as Array<{ accountId: string }>
+          ).map((row) => row.accountId),
+        flushPendingOps: async (accountId) => {
+          await flushPendingOpsForAccount(accountId)
+        },
+        onError: (scope, accountId, error) => {
+          logSync({
+            scope: scope === 'pending' ? 'flush' : 'sync',
+            accountId: accountId ?? 'system',
+            message: `后台${scope === 'pending' ? '回写重试' : '收信'}失败：${error instanceof Error ? error.message : String(error)}`,
+          })
+        },
+      },
+      deps.backgroundSync,
+    )
+    backgroundScheduler.start()
   }
 
   const ensureImapBodyLoaded = async (row: MessageRow): Promise<MessageRow> => {
@@ -1294,6 +1537,8 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         degradedFlags: parsed.degradedFlags,
       })
       db.prepare('UPDATE messages SET body_loaded = 1 WHERE id = ?').run(detail.id)
+      // 正文到位后再次执行自动规则（命中记录保证幂等），并为尚未分类的邮件补入标签队列。
+      processNewMessages(detail.account_id, [detail.id])
       return {
         ...row,
         subject: parsed.subject || row.subject,
@@ -1877,6 +2122,9 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         filters.push('m.folder_id = @folderId')
         params.folderId = input.folderId
       }
+      if (input.inboxOnly) {
+        filters.push("m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')")
+      }
       if (input.label) {
         filters.push(
           'EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = m.id AND l.name = @label)',
@@ -2012,12 +2260,22 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
             const folderRow = db
               .prepare('SELECT role, remote_path FROM folders WHERE id = ?')
               .get(parsed.data.folderId) as { role: string; remote_path: string | null } | undefined
+            if (!accountId || !folderRow) {
+              return { ok: false, code: 'NOT_FOUND', message: '目录不存在或不属于邮箱账号' }
+            }
             // 清空已删除是永久删除：先把服务端定位信息入队，再删本地行
-            if (accountId && folderRow?.role === 'trash') {
+            if (folderRow.role === 'trash') {
               // 回收站里可能还有未回写的「删除/移动」操作：先回写刷新服务端 UID，
               // 否则会按源目录旧 UID 去 expunge，服务端找不到邮件而静默失败（BUG-09）
-              if (pendingOps.countPendingInFolder(accountId, parsed.data.folderId) > 0) {
-                await flushPendingOpsForAccount(accountId).catch(() => undefined)
+              if (pendingOps.countUnfinishedInFolder(accountId, parsed.data.folderId) > 0) {
+                await flushPendingOpsForAccount(accountId)
+                if (pendingOps.countUnfinishedInFolder(accountId, parsed.data.folderId) > 0) {
+                  return {
+                    ok: false,
+                    code: 'CONFLICT',
+                    message: '回收站中仍有未完成的服务端回写操作，已取消清空；请先同步或处理失败项后重试',
+                  }
+                }
               }
               const pendingPurge = db
                 .prepare('SELECT uid FROM messages WHERE folder_id = ? AND uid IS NOT NULL')
@@ -2025,19 +2283,59 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
               for (const row of pendingPurge) {
                 pendingOps.enqueuePurge(accountId, { uid: row.uid, folderRemotePath: folderRow.remote_path })
               }
-            }
-            const result = service.emptyFolder(parsed.data.folderId)
-            if (accountId) {
+              const result = service.emptyFolder(parsed.data.folderId)
               recountAccountFolders(accountId)
               schedulePendingFlush(accountId)
+              return ok(result)
             }
-            return ok(result)
+
+            // 非回收站目录清空：逐封移入回收站并排队远端 MOVE，服务端状态与本地保持一致。
+            const trash = db
+              .prepare("SELECT id FROM folders WHERE account_id = ? AND role = 'trash' ORDER BY created_at ASC LIMIT 1")
+              .get(accountId) as { id: string } | undefined
+            if (!trash) {
+              return { ok: false, code: 'VALIDATION_ERROR', message: '当前账号缺少已删除目录，无法安全清空' }
+            }
+            const rows = db
+              .prepare(
+                'SELECT m.id AS id, m.uid AS uid, f.remote_path AS remotePath FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.folder_id = ?',
+              )
+              .all(parsed.data.folderId) as Array<{ id: string; uid: number | null; remotePath: string | null }>
+            let queued = 0
+            for (const row of rows) {
+              if (row.uid != null && row.remotePath) {
+                pendingOps.remove(accountId, row.id, trash.id)
+                queued += 1
+              } else {
+                write.updateFlags(row.id, { deleted: true })
+                write.moveMessage(row.id, trash.id)
+              }
+            }
+            recountAccountFolders(accountId)
+            if (queued > 0) schedulePendingFlush(accountId)
+            return ok({ affected: rows.length, mode: 'trash', queued })
           }
           case 'markSeen': {
             const accountId = accountOfFolder(parsed.data.folderId)
-            const affected = service.markAllSeen(parsed.data.folderId)
-            if (accountId) recountAccountFolders(accountId)
-            return ok({ affected })
+            const rows = db
+              .prepare(
+                'SELECT m.id AS id, m.uid AS uid, f.remote_path AS remotePath FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.folder_id = ?',
+              )
+              .all(parsed.data.folderId) as Array<{ id: string; uid: number | null; remotePath: string | null }>
+            let queued = 0
+            for (const row of rows) {
+              if (accountId && row.uid != null && row.remotePath) {
+                pendingOps.setSeen(accountId, row.id, true)
+                queued += 1
+              } else {
+                write.updateFlags(row.id, { seen: true })
+              }
+            }
+            if (accountId) {
+              recountAccountFolders(accountId)
+              if (queued > 0) schedulePendingFlush(accountId)
+            }
+            return ok({ affected: rows.length, queued })
           }
         }
       } catch (error) {
@@ -2084,9 +2382,16 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
 
       if (input.action === 'purge') {
         // 永久删除：先入队服务端 expunge，再删本地行，避免同步把邮件重新拉回
-        // 存在未回写的删除/移动操作时先回写，刷新为服务端真实 UID 后再入队（BUG-09）
-        if (pendingOps.hasPendingForMessage(input.messageId)) {
-          await flushPendingOpsForAccount(accountId).catch(() => undefined)
+        // 存在未回写的删除/移动操作时先回写；若仍失败则 fail-closed，不能用旧 UID 误删。
+        if (pendingOps.hasUnfinishedForMessage(input.messageId)) {
+          await flushPendingOpsForAccount(accountId)
+          if (pendingOps.hasUnfinishedForMessage(input.messageId)) {
+            return {
+              ok: false,
+              code: 'CONFLICT',
+              message: '该邮件仍有未完成的服务端回写操作，已取消永久删除；请先同步或处理失败项后重试',
+            }
+          }
         }
         const remote = db
           .prepare('SELECT m.uid AS uid, f.remote_path AS remotePath FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?')
@@ -2115,14 +2420,15 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         const origin = db.prepare('SELECT id FROM folders WHERE id = ? AND account_id = ?').get(input.folderId, accountId)
         if (!origin) return notFoundFailure('原目录已不存在，无法撤销删除')
         try {
-          contextService.restoreMessage(input.messageId, input.folderId)
+          // 撤销必须由 PendingOpsService 统一处理：删除未回写时取消删除并仅恢复本地；
+          // 删除已回写时先记录当前垃圾箱 UID 再入队反向 MOVE，避免源位置/UID 错配。
+          const result = pendingOps.restore(accountId, input.messageId, input.folderId)
+          recountAccountFolders(accountId)
+          if (result.opId > 0) schedulePendingFlush(accountId)
+          return ok({ opId: result.opId, affected: 1, canceledDeleteOps: result.canceledDeleteOps })
         } catch (error) {
           return { ok: false, code: 'VALIDATION_ERROR', message: error instanceof Error ? error.message : '撤销删除失败' }
         }
-        const opId = pendingOps.move(accountId, input.messageId, input.folderId)
-        recountAccountFolders(accountId)
-        schedulePendingFlush(accountId)
-        return ok({ opId })
       }
 
       let folderId = input.folderId
@@ -2379,6 +2685,64 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const availability = ai.checkAiAvailable()
       if (!availability.configured) return notAvailable('尚未配置 AI 服务，请在设置 → AI 服务中添加配置')
       return ok(availability)
+    },
+    'ai:mail:summary': async (payload) => {
+      const parsed = parsePayload(aiMailSummarySchema, payload ?? {})
+      if (!parsed.ok) return parsed.failure
+      if (!parsed.data.messageId && !parsed.data.threadId) {
+        return validationFailure('生成摘要需要 messageId 或 threadId')
+      }
+      if (!summaryService) return notAvailable('当前无法生成邮件摘要，请检查本地 AI 服务初始化')
+      if (!ai?.checkAiAvailable().configured) {
+        return { ok: false, code: 'NO_AI_CONFIG', message: '尚未配置 AI 服务，请在设置 → AI 服务中添加配置' }
+      }
+      try {
+        const result = parsed.data.threadId
+          ? await summaryService.generateThread(parsed.data.threadId, { force: parsed.data.force === true })
+          : await summaryService.generateSingle(parsed.data.messageId as string, { force: parsed.data.force === true })
+        return ok({ result })
+      } catch (error) {
+        return aiFailure(error)
+      }
+    },
+    'ai:mail:rewrite': async (payload) => {
+      const parsed = parsePayload(aiMailRewriteSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      if (!draftService) return notAvailable('当前无法进行 AI 改写，请检查本地 AI 服务初始化')
+      if (!ai?.checkAiAvailable().configured) {
+        return { ok: false, code: 'NO_AI_CONFIG', message: '尚未配置 AI 服务，请在设置 → AI 服务中添加配置' }
+      }
+      try {
+        const result = await draftService.rewriteSelection({
+          text: parsed.data.text,
+          action: parsed.data.action,
+          ...(parsed.data.includeQuotes !== undefined ? { includeQuotes: parsed.data.includeQuotes } : {}),
+        })
+        return ok({ result })
+      } catch (error) {
+        return aiFailure(error)
+      }
+    },
+    'ai:mail:draftReply': async (payload) => {
+      const parsed = parsePayload(aiMailDraftReplySchema, payload)
+      if (!parsed.ok) return parsed.failure
+      if (!draftService) return notAvailable('当前无法生成回复草稿，请检查本地 AI 服务初始化')
+      if (!ai?.checkAiAvailable().configured) {
+        return { ok: false, code: 'NO_AI_CONFIG', message: '尚未配置 AI 服务，请在设置 → AI 服务中添加配置' }
+      }
+      try {
+        const result = await draftService.generateReply({
+          threadId: parsed.data.threadId,
+          ...(parsed.data.points ? { points: parsed.data.points } : {}),
+          ...(parsed.data.tone ? { tone: parsed.data.tone } : {}),
+          ...(parsed.data.length ? { length: parsed.data.length } : {}),
+          ...(parsed.data.language ? { language: parsed.data.language } : {}),
+          ...(parsed.data.includeOriginal !== undefined ? { includeOriginal: parsed.data.includeOriginal } : {}),
+        })
+        return ok({ result })
+      } catch (error) {
+        return aiFailure(error)
+      }
     },
     'ai:usage': async (payload) => {
       const parsed = parsePayload(aiUsageSchema, payload ?? {})
@@ -2792,7 +3156,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     },
 
     'rules:list': async () => {
-      const sampleCount = (db.prepare('SELECT COUNT(*) AS c FROM insight_feedback_samples').get() as { c: number }).c
+      const sampleCount = (db.prepare('SELECT COUNT(*) AS c FROM ai_correction_samples').get() as { c: number }).c
       return ok({ rules: ruleService.list(), sampleCount })
     },
 
@@ -2892,7 +3256,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     },
 
     'rules:clearSamples': async () => {
-      const cleared = db.prepare('DELETE FROM insight_feedback_samples').run().changes
+      const cleared = db.prepare('DELETE FROM ai_correction_samples').run().changes
       return ok({ cleared })
     },
 
@@ -3101,6 +3465,97 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       } catch (error) {
         return calendarFailure(error)
       }
+    },
+
+    'todos:list': async (payload) => {
+      const parsed = parsePayload(todoListSchema, payload ?? {})
+      if (!parsed.ok) return parsed.failure
+      const status = parsed.data.status ?? 'all'
+      const rows = db
+        .prepare(
+          `SELECT t.id, t.title, t.due_at, t.priority, t.status, t.note, t.source_message_id, t.created_at, t.updated_at,
+                  m.subject AS source_subject
+             FROM todos t LEFT JOIN messages m ON m.id = t.source_message_id
+            ${status === 'all' ? '' : 'WHERE t.status = @status'}
+            ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END,
+                     COALESCE(t.due_at, 9223372036854775807) ASC, t.created_at DESC
+            LIMIT 500`,
+        )
+        .all(status === 'all' ? {} : { status }) as TodoRow[]
+      return ok({ todos: rows.map(toTodoItemDto) })
+    },
+
+    'todos:create': async (payload) => {
+      const parsed = parsePayload(todoCreateSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const sourceMessageId = parsed.data.sourceMessageId ?? null
+      if (sourceMessageId) {
+        const source = db.prepare('SELECT id FROM messages WHERE id = ?').get(sourceMessageId)
+        if (!source) return notFoundFailure('来源邮件不存在')
+      }
+      const id = `todo_${randomUUID()}`
+      const timestamp = now()
+      db.prepare(
+        `INSERT INTO todos(id, title, due_at, priority, status, source_message_id, note, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'open', ?, ?, 'user', ?, ?)`,
+      ).run(
+        id,
+        parsed.data.title,
+        parsed.data.dueAt ?? null,
+        parsed.data.priority ?? 'medium',
+        sourceMessageId,
+        parsed.data.note ?? null,
+        timestamp,
+        timestamp,
+      )
+      const row = db
+        .prepare(
+          `SELECT t.id, t.title, t.due_at, t.priority, t.status, t.note, t.source_message_id, t.created_at, t.updated_at,
+                  m.subject AS source_subject
+             FROM todos t LEFT JOIN messages m ON m.id = t.source_message_id WHERE t.id = ?`,
+        )
+        .get(id) as TodoRow
+      return ok({ todo: toTodoItemDto(row) })
+    },
+
+    'todos:update': async (payload) => {
+      const parsed = parsePayload(todoUpdateSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const existing = db
+        .prepare(
+          `SELECT t.id, t.title, t.due_at, t.priority, t.status, t.note, t.source_message_id, t.created_at, t.updated_at,
+                  m.subject AS source_subject
+             FROM todos t LEFT JOIN messages m ON m.id = t.source_message_id WHERE t.id = ?`,
+        )
+        .get(parsed.data.id) as TodoRow | undefined
+      if (!existing) return notFoundFailure('待办不存在')
+      const timestamp = now()
+      db.prepare(
+        'UPDATE todos SET title = ?, due_at = ?, priority = ?, status = ?, note = ?, updated_at = ? WHERE id = ?',
+      ).run(
+        parsed.data.title ?? existing.title,
+        parsed.data.dueAt !== undefined ? parsed.data.dueAt : existing.due_at,
+        parsed.data.priority ?? existing.priority,
+        parsed.data.status ?? existing.status,
+        parsed.data.note !== undefined ? parsed.data.note : existing.note,
+        timestamp,
+        parsed.data.id,
+      )
+      const row = db
+        .prepare(
+          `SELECT t.id, t.title, t.due_at, t.priority, t.status, t.note, t.source_message_id, t.created_at, t.updated_at,
+                  m.subject AS source_subject
+             FROM todos t LEFT JOIN messages m ON m.id = t.source_message_id WHERE t.id = ?`,
+        )
+        .get(parsed.data.id) as TodoRow
+      return ok({ todo: toTodoItemDto(row) })
+    },
+
+    'todos:delete': async (payload) => {
+      const parsed = parsePayload(todoDeleteSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const deleted = db.prepare('DELETE FROM todos WHERE id = ?').run(parsed.data.id).changes > 0
+      return ok({ deleted })
     },
 
     'settings:get': async (payload) => {

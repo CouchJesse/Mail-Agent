@@ -7,6 +7,7 @@ import { StatusBar } from '@/components/layout/StatusBar'
 import { TopBar } from '@/components/layout/TopBar'
 import { lazyWithRetry } from '@/lib/lazyWithRetry'
 import { useAgentStore } from '@/stores/agentStore'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { resolveMainModeShortcut, useUiStore } from '@/stores/uiStore'
 
 // 与 App.tsx 路由共用同一份懒加载入口，避免重复定义；导入失败时自动重试一次
@@ -41,6 +42,12 @@ export function AppShell() {
       setMode('mail')
     }
   }, [location.pathname, setMode])
+
+  // AI 配置通常在其他路由完成；路由切换时重新探测可用性，避免邮件页/Agent 页沿用旧状态。
+  useEffect(() => {
+    void useSettingsStore.getState().refreshAiAvailability()
+    void useAgentStore.getState().refreshAiAvailability()
+  }, [location.pathname])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

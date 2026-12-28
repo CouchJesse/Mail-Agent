@@ -170,6 +170,23 @@ export class MailWriteService {
     })()
   }
 
+  /** 撤销删除：在同一个事务中恢复原目录并清除 deleted 标记，保留原 UID 供远端回写定位。 */
+  restoreMessage(messageId: string, folderId: string): void {
+    this.db.transaction(() => {
+      const row = this.db.prepare('SELECT flags FROM messages WHERE id = ?').get(messageId) as { flags: string } | undefined
+      if (!row) return
+      const now = Date.now()
+      const version = this.nextVersion()
+      const flags = normalizeFlags({ ...(JSON.parse(row.flags) as MessageFlagsLike), deleted: false })
+      this.db
+        .prepare('UPDATE messages SET folder_id = ?, flags = ?, data_version = ?, updated_at = ? WHERE id = ?')
+        .run(folderId, JSON.stringify(flags), version, now, messageId)
+      this.db
+        .prepare('INSERT INTO data_change_log(entity_type, entity_id, change_type, version, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('message', messageId, 'restore', version, now)
+    })()
+  }
+
   nextVersion(): number {
     const row = this.db.prepare("INSERT INTO agent_data_versions(key, version, updated_at) VALUES ('global', 1, ?) ON CONFLICT(key) DO UPDATE SET version = version + 1, updated_at = excluded.updated_at RETURNING version").get(Date.now()) as { version: number }
     return row.version
