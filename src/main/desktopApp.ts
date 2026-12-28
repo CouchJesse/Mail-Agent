@@ -410,6 +410,16 @@ async function printEmail(request: PrintEmailRequest): Promise<PrintEmailRespons
   }
 }
 
+async function readThirdPartyNotices(): Promise<string> {
+  const filePath = app.isPackaged
+    ? path.join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')
+    : path.join(app.getAppPath(), 'THIRD_PARTY_NOTICES.md')
+  const stat = await fs.promises.stat(filePath)
+  if (!stat.isFile()) throw new Error('第三方许可清单不是文件')
+  if (stat.size > 2 * 1024 * 1024) throw new Error('第三方许可清单超过读取上限')
+  return fs.promises.readFile(filePath, 'utf8')
+}
+
 async function setupIpc(): Promise<void> {
   const [
     { openDatabase },
@@ -542,6 +552,7 @@ async function setupIpc(): Promise<void> {
     },
     notify: notifyNewMail,
     printEmail,
+    readThirdPartyNotices,
     // 发件箱调度：定时推进 scheduled/retry_wait；崩溃滞留的 sending 转为 maybe_sent 等待人工确认
     outboxScheduler: {},
     // 后台收信与待回写重试：托盘常驻时也按间隔检查新邮件并触发系统通知

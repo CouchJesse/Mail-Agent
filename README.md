@@ -48,6 +48,8 @@ npm run dev
 | `npm run build` | 生产渲染层 + 主进程 + `check:dist` 安全扫描 |
 | `npm run verify` | typecheck + lint + test + build 聚合门禁 |
 | `npm run audit:prod` | 仅生产依赖的高危漏洞审计 |
+| `npm run notices:generate` | 更新 `THIRD_PARTY_NOTICES.md` 第三方许可清单 |
+| `npm run notices:check` | 校验许可清单与当前生产依赖一致 |
 | `npm run dist:win` / `npm run release:win` | 先执行完整门禁，再打 Windows NSIS 安装包到 `release/` |
 | `npm run rebuild:native` | 为 Electron 重新编译 `better-sqlite3` |
 
@@ -82,6 +84,7 @@ release/         本地打包产物（不提交，忽略）
 - 正式对外发布前必须配置代码签名（electron-builder 读取 `CSC_LINK` / `CSC_KEY_PASSWORD` 或使用托管签名），并在发布流程中验证签名与 SHA-256。
 - 未签名构建只能通过可信渠道用于内部试用，并随附 `SHA256SUMS.txt`。
 - 应用内更新只接受主进程最近一次检查到的 Release 资产，强制 SHA-256 校验，打开前再次校验并弹出主进程确认；如果发布资产缺少 SHA-256 摘要将拒绝下载。
+- 第三方生产依赖许可清单生成到 `THIRD_PARTY_NOTICES.md`，随安装包作为资源提供，也可在设置页“查看第三方许可”中打开；`npm run notices:check` 已纳入 `npm run verify`。
 - 详细流程见 [发布与签名流程](doc/release/release-process.md) 与 [Windows 安装部署说明](doc/deployment/deploy_windows-installation.md)。
 
 ## 已知限制（当前试用版）

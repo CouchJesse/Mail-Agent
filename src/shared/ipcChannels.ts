@@ -29,7 +29,7 @@ export const IPC_CHANNELS = [
   'calendar:icsPreview', 'calendar:icsApply', 'calendar:reminders',
   'todos:list', 'todos:create', 'todos:update', 'todos:delete',
   'settings:get', 'settings:set',
-  'app:notify', 'app:openExternal',
+  'app:notify', 'app:openExternal', 'app:thirdPartyNotices',
   'app:storage:stats',
   'app:update:check', 'app:update:download', 'app:update:openDownloaded',
 ] as const

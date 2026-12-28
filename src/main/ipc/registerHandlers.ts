@@ -157,6 +157,7 @@ export interface IpcHandlerDeps {
   flushTrigger?: { schedule: (accountId: string) => void }
   validateSender?: (event: unknown) => boolean
   openExternal?: (url: string) => Promise<void> | void
+  readThirdPartyNotices?: () => Promise<string> | string
   printEmail?: (request: PrintEmailRequest) => Promise<PrintEmailResponse>
   takePendingEml?: () => EmlOpenPayload | null
   checkForUpdates?: () => Promise<UpdateCheckResult>
@@ -4443,6 +4444,21 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         return ok({})
       } catch (error) {
         return { ok: false, code: 'UNKNOWN', message: error instanceof Error ? error.message : '打开外部链接失败' }
+      }
+    },
+
+    'app:thirdPartyNotices': async () => {
+      if (!deps.readThirdPartyNotices) {
+        return notAvailable('第三方许可清单读取不可用')
+      }
+      try {
+        return ok({ content: await deps.readThirdPartyNotices() })
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `读取第三方许可清单失败：${error.message}` : '读取第三方许可清单失败',
+        }
       }
     },
 

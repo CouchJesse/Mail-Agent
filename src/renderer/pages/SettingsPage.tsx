@@ -296,6 +296,10 @@ export function SettingsPage() {
   const [attachmentAnalysis, setAttachmentAnalysis] = useState(true)
   const [aiSettings, setAiSettings] = useState<AiSettingsDto | null>(null)
   const [redactionOffConfirmOpen, setRedactionOffConfirmOpen] = useState(false)
+  const [thirdPartyOpen, setThirdPartyOpen] = useState(false)
+  const [thirdPartyLoading, setThirdPartyLoading] = useState(false)
+  const [thirdPartyContent, setThirdPartyContent] = useState('')
+  const [thirdPartyError, setThirdPartyError] = useState<string | null>(null)
 
   useEffect(() => {
     void loadMailbox()
@@ -563,6 +567,24 @@ export function SettingsPage() {
     setDefaultReminderValue(value)
     if (await saveSetting(CALENDAR_DEFAULT_REMINDER_SETTING_KEY, parseReminderSelectValue(value))) return
     setDefaultReminderValue(previous)
+  }
+
+  async function openThirdPartyNotices(): Promise<void> {
+    setThirdPartyOpen(true)
+    setThirdPartyLoading(true)
+    setThirdPartyError(null)
+    try {
+      const res = await invoke('app:thirdPartyNotices', {})
+      if (!res.ok) {
+        setThirdPartyError(res.message ?? '读取第三方许可清单失败')
+        return
+      }
+      setThirdPartyContent(res.content)
+    } catch (error) {
+      setThirdPartyError(error instanceof Error ? error.message : '读取第三方许可清单失败')
+    } finally {
+      setThirdPartyLoading(false)
+    }
   }
 
   useEffect(() => {
@@ -2050,7 +2072,7 @@ export function SettingsPage() {
                       <CardTitle className="text-sm">开源许可与存储位置</CardTitle>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-2 text-xs text-muted-foreground">
-                      <p>Mail Agent {desktopInfo?.version ?? '—'} 采用 MIT 许可；第三方组件许可清单尚未生成，发布前需补齐。</p>
+                      <p>Mail Agent {desktopInfo?.version ?? '—'} 采用 MIT 许可；第三方生产依赖的许可证清单随安装包提供。</p>
                       <p className="font-mono">本地数据目录：%APPDATA%\MailAgent\</p>
                       <p>邮件数据库除凭据外为明文存储，依赖 Windows 账户与磁盘保护。</p>
                       <p>同步与回写日志按天保存并自动保留 7 天；诊断包导出与手动清理尚未提供。</p>
@@ -2058,10 +2080,10 @@ export function SettingsPage() {
                         variant="outline"
                         size="sm"
                         className="w-fit"
-                        disabled
+                        onClick={() => void openThirdPartyNotices()}
                       >
                         <ExternalLinkIcon data-icon="inline-start" />
-                        查看第三方许可（清单待生成）
+                        查看第三方许可
                       </Button>
                     </CardContent>
                   </Card>
@@ -2459,6 +2481,33 @@ export function SettingsPage() {
               }}
             >
               保存模板
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={thirdPartyOpen} onOpenChange={setThirdPartyOpen}>
+        <DialogContent className="max-h-[86vh] sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>第三方组件许可</DialogTitle>
+            <DialogDescription>
+              当前版本随包提供的生产依赖许可证清单；完整内容来自应用资源 THIRD_PARTY_NOTICES.md。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="app-scroll max-h-[60vh] overflow-y-auto rounded-lg border bg-muted/20 p-3">
+            {thirdPartyLoading ? (
+              <p className="text-xs text-muted-foreground">正在读取许可清单…</p>
+            ) : thirdPartyError ? (
+              <p className="text-xs text-destructive">{thirdPartyError}</p>
+            ) : (
+              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">
+                {thirdPartyContent}
+              </pre>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setThirdPartyOpen(false)}>
+              关闭
             </Button>
           </DialogFooter>
         </DialogContent>

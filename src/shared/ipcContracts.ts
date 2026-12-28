@@ -643,6 +643,7 @@ export interface IpcResponseMap {
   'settings:set': IpcResult
   'app:notify': IpcResult
   'app:openExternal': IpcResult
+  'app:thirdPartyNotices': IpcResult<{ content: string }>
   'app:storage:stats': IpcResult<StorageStatsDto>
   'app:update:check': IpcResult<{ result: UpdateCheckResult }>
   'app:update:download': IpcResult<{ result: UpdateDownloadResult }>

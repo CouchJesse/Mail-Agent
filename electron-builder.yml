@@ -45,6 +45,9 @@ asar: true
 asarUnpack:
   - 'node_modules/better-sqlite3/**/*'
   - 'out/workers/**/*'
+extraResources:
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
 win:
   target:
     - target: nsis
