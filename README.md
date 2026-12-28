@@ -46,7 +46,7 @@ npm run dev
 | `npm run lint` | oxlint 静态检查 |
 | `npm test` | Vitest 单元/集成测试 |
 | `npm run build` | 生产渲染层 + 主进程 + `check:dist` 安全扫描 |
-| `npm run verify` | typecheck + lint + test + build 聚合门禁 |
+| `npm run verify` | typecheck + lint + test + build + 许可清单同步校验聚合门禁 |
 | `npm run audit:prod` | 仅生产依赖的高危漏洞审计 |
 | `npm run notices:generate` | 更新 `THIRD_PARTY_NOTICES.md` 第三方许可清单 |
 | `npm run notices:check` | 校验许可清单与当前生产依赖一致 |
