@@ -80,6 +80,8 @@ export function mapAccountDto(dto: AccountDto, folderDtos: FolderDto[] = []): Ac
     protocol: mapProtocol(dto.type),
     unread,
     folders,
+    lastSyncAt: dto.lastSyncAt,
+    ...(dto.lastError ? { statusNote: dto.lastError } : {}),
     ...(progress !== undefined ? { progress } : {}),
   }
 }

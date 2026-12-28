@@ -18,6 +18,9 @@ describe('侧栏账号菜单真实操作', () => {
     expect(sidebar).not.toContain('（原型）')
     expect(sidebar).not.toContain('已同步 312 / 500')
     expect(sidebar).toContain('同步中 {account.progress}%')
+    expect(sidebar).not.toContain('最近收信 10:25')
+    expect(sidebar).toContain('formatLastSyncTime(account.lastSyncAt)')
+    expect(sidebar).toContain('最近收信 ${lastSyncText}')
 
     const settings = read('src/renderer/pages/SettingsPage.tsx')
     expect(settings).not.toContain('保留历史 30 天')

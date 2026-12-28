@@ -64,6 +64,20 @@ describe('邮箱账号列表数据链路回归', () => {
     expect(enabled.enabled).toBe(true)
   })
 
+  it('真实同步时间与错误进入侧栏账号模型', () => {
+    const [account] = mapMailboxAccounts([
+      accountDto({
+        id: 'a3',
+        email: 'err@example.com',
+        status: 'offline',
+        lastSyncAt: 1_800_000_000_000,
+        lastError: '认证失败，请检查应用专用密码',
+      }),
+    ])
+    expect(account.lastSyncAt).toBe(1_800_000_000_000)
+    expect(account.statusNote).toBe('认证失败，请检查应用专用密码')
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })

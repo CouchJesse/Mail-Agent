@@ -84,6 +84,17 @@ const tools = [
   { to: '/migration', label: '迁移与备份', icon: ImportIcon },
 ]
 
+function formatLastSyncTime(timestamp: number | null | undefined): string | null {
+  if (!timestamp || !Number.isFinite(timestamp)) return null
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return null
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const today = new Date()
+  if (date.toDateString() === today.toDateString()) return time
+  return `${date.getMonth() + 1}-${date.getDate()} ${time}`
+}
+
 export function MailSidebar({
   activeKey,
   onSelect,
@@ -250,6 +261,7 @@ export function MailSidebar({
           <div className="flex flex-col gap-0.5">
             {accounts.map((account, accountIndex) => {
               const isOpen = expanded[account.id] ?? accountIndex === 0
+              const lastSyncText = formatLastSyncTime(account.lastSyncAt)
               const meta = statusMeta[account.status]
               return (
                 <div key={account.id} className="flex flex-col">
@@ -381,7 +393,7 @@ export function MailSidebar({
                       <div className="flex items-center gap-1 px-2 py-1 text-[10px] text-muted-foreground">
                         <StatusDot status={account.status} />
                         {account.statusNote ?? meta.label}
-                        {account.status === 'online' && ' · 最近收信 10:25'}
+                        {account.status === 'online' && lastSyncText && ` · 最近收信 ${lastSyncText}`}
                       </div>
                     </div>
                   )}

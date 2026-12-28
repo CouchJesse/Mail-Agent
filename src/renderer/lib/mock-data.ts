@@ -25,6 +25,7 @@ export interface Account {
   protocol: 'IMAP/SMTP' | 'POP3/SMTP' | 'Microsoft 365' | 'CalDAV/CardDAV'
   unread: number
   folders: Folder[]
+  lastSyncAt?: number | null
   progress?: number
   statusNote?: string
 }
