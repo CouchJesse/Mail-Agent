@@ -1039,7 +1039,7 @@ export function SettingsPage() {
                               <div className="flex items-center gap-2 pl-11">
                                 <Progress value={account.progress} className="h-1.5 flex-1" />
                                 <span className="text-[10px] text-muted-foreground">
-                                  首次同步中 {account.progress}% · 保留历史 30 天
+                                  同步中 {account.progress}%
                                 </span>
                               </div>
                             )}

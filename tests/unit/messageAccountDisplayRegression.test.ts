@@ -57,6 +57,13 @@ describe('邮箱账号列表数据链路回归', () => {
     })
   })
 
+  it('账号启用状态进入侧栏账号模型，供真实启停操作使用', () => {
+    const [disabled] = mapMailboxAccounts([accountDto({ id: 'a1', email: 'off@example.com', enabled: false })])
+    const [enabled] = mapMailboxAccounts([accountDto({ id: 'a2', email: 'on@example.com', enabled: true })])
+    expect(disabled.enabled).toBe(false)
+    expect(enabled.enabled).toBe(true)
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
   })

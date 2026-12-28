@@ -44,7 +44,8 @@ import { StatusDot, statusMeta } from '@/components/shared/bits'
 import type { ContextMenuPoint } from '@/components/shared/AnchoredContextMenu'
 import { FolderContextMenu, type FolderMenuAction, type FolderMenuTarget } from '@/components/mail/FolderContextMenu'
 import { useOutboxSummary } from '@/components/mail/OutboxDialog'
-import { smartViews as mockSmartViews } from '@/lib/mock-data'
+import { smartViews as mockSmartViews, type Account } from '@/lib/mock-data'
+import { invoke } from '@/lib/ipc'
 import {
   buildSidebarLabels,
   buildSmartViews,
@@ -101,9 +102,66 @@ export function MailSidebar({
   const emails = useMailStore((state) => state.emails)
   const storeLabels = useMailStore((state) => state.labels)
   const source = useMailStore((state) => state.source)
+  const loadMailbox = useMailStore((state) => state.loadMailbox)
+  const syncMailboxes = useMailStore((state) => state.syncMailboxes)
   const outbox = useOutboxSummary(source === 'live')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [folderMenu, setFolderMenu] = useState<{ point: ContextMenuPoint; target: FolderMenuTarget } | null>(null)
+  const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null)
+
+  async function syncAccountNow(account: Account) {
+    if (syncingAccountId) return
+    if (account.enabled === false) {
+      toast.info('账号已停用，请先启用账号')
+      return
+    }
+    setSyncingAccountId(account.id)
+    try {
+      const res = await syncMailboxes(account.id)
+      if (!res) {
+        if (source === 'mock') {
+          toast.success(`${account.name} 已同步（演示）`)
+        } else {
+          toast.error('收信失败，请检查桌面服务连接')
+        }
+        return
+      }
+      if (!res.ok) {
+        toast.error(res.message ?? '收信失败')
+        return
+      }
+      const result = res.results[0]
+      if (result && result.status !== 'ok') {
+        toast.error(result.error ?? `${account.name} 收信失败`)
+        return
+      }
+      toast.success(`${account.name} 已同步，新增 ${result?.added ?? res.totalAdded} 封邮件`)
+    } finally {
+      setSyncingAccountId(null)
+    }
+  }
+
+  async function toggleAccountEnabled(account: Account) {
+    if (source === 'mock') {
+      toast.info('演示模式不修改账号启停状态')
+      return
+    }
+    const enabled = account.enabled === false
+    try {
+      const res = await invoke('accounts:update', {
+        accountId: account.id,
+        patch: { enabled },
+      })
+      if (!res.ok) {
+        toast.error(res.message ?? '更新账号状态失败')
+        return
+      }
+      toast.success(enabled ? `已启用 ${account.name}` : `已停用 ${account.name}`)
+      await loadMailbox()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '更新账号状态失败')
+    }
+  }
 
   const unread = useMemo(() => summarizeUnread(accounts), [accounts])
   const sidebarLabels = useMemo(
@@ -246,10 +304,13 @@ export function MailSidebar({
                       <DropdownMenuContent align="start">
                         <DropdownMenuGroup>
                           <DropdownMenuItem
-                            onClick={() => toast.success(`${account.name} 开始收信`)}
+                            disabled={syncingAccountId === account.id || account.status === 'syncing'}
+                            onClick={() => void syncAccountNow(account)}
                           >
                             <RefreshCwIcon data-icon="inline-start" />
-                            立即收信
+                            {syncingAccountId === account.id || account.status === 'syncing'
+                              ? '收信中…'
+                              : '立即收信'}
                           </DropdownMenuItem>
                           <DropdownMenuItem asChild>
                             <Link to="/settings/accounts">
@@ -258,10 +319,10 @@ export function MailSidebar({
                             </Link>
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            onClick={() => toast.info(`已停用 ${account.name}（原型）`)}
+                            onClick={() => void toggleAccountEnabled(account)}
                           >
                             <PowerIcon data-icon="inline-start" />
-                            停用账号
+                            {account.enabled === false ? '启用账号' : '停用账号'}
                           </DropdownMenuItem>
                         </DropdownMenuGroup>
                       </DropdownMenuContent>
@@ -272,7 +333,7 @@ export function MailSidebar({
                     <div className="flex flex-col gap-1 px-7 pb-1.5">
                       <Progress value={account.progress} className="h-1" />
                       <span className="text-[10px] text-muted-foreground">
-                        首次同步中 {account.progress}% · 已同步 312 / 500
+                        同步中 {account.progress}%
                       </span>
                     </div>
                   )}

@@ -76,6 +76,7 @@ export function mapAccountDto(dto: AccountDto, folderDtos: FolderDto[] = []): Ac
     email: dto.email,
     color: dto.color ?? 'bg-chart-1',
     status: mapAccountStatus(dto.status),
+    enabled: dto.enabled,
     protocol: mapProtocol(dto.type),
     unread,
     folders,

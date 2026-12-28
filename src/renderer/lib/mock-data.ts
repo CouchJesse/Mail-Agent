@@ -21,6 +21,7 @@ export interface Account {
   email: string
   color: string
   status: AccountStatus
+  enabled?: boolean
   protocol: 'IMAP/SMTP' | 'POP3/SMTP' | 'Microsoft 365' | 'CalDAV/CardDAV'
   unread: number
   folders: Folder[]
