@@ -197,6 +197,23 @@ describe('ImapAdapter', () => {
     await expect(new ImapAdapter(config, () => plain).createFolder('INBOX/子目录')).rejects.toThrow('不支持创建目录')
   })
 
+  it('appends a raw message to a mailbox and returns the appended UID', async () => {
+    const client = createFakeClient([])
+    const append = vi.fn(async () => ({ uid: 42, uidValidity: 100n }))
+    client.append = append
+    const adapter = new ImapAdapter(config, () => client)
+    const raw = Buffer.from('Subject: hi\r\n\r\nbody')
+    const date = new Date('2026-12-28T07:00:00.000Z')
+
+    expect(await adapter.appendMessage('Sent', raw, ['\\Seen'], date)).toEqual({ uid: 42, uidValidity: 100 })
+    expect(append).toHaveBeenCalledWith('Sent', raw, ['\\Seen'], date)
+    await expect(adapter.appendMessage('Sent', Buffer.alloc(0))).rejects.toThrow('追加的邮件内容为空')
+    await expect(adapter.appendMessage('Sent\r\n', raw)).rejects.toThrow('目标目录路径无效')
+
+    const plain = createFakeClient([])
+    await expect(new ImapAdapter(config, () => plain).appendMessage('Sent', raw)).rejects.toThrow('不支持追加邮件')
+  })
+
   it('maps idle events to incremental change callbacks', async () => {
     const client = createFakeClient([message(1)])
     const adapter = new ImapAdapter(config, () => client)

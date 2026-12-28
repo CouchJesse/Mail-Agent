@@ -27,6 +27,7 @@ import type { ConnectivityResult } from '../adapters/connectivity'
 import { ImapAdapter, type ImapAdapterConfig } from '../adapters/imap/ImapAdapter'
 import { Pop3Client, type Pop3ClientLike, type Pop3ClientOptions } from '../adapters/pop3/Pop3Client'
 import { SmtpSender, type SmtpSenderConfig, type SmtpTransportLike } from '../adapters/smtp/SmtpSender'
+import { buildRawMimeMessage } from '../services/send/mime'
 import { runParseTask } from '../workers/parse/parseTask'
 import type { MailWriteService } from '../services/data-access/MailWriteService'
 import type { OutboxService } from '../services/send/OutboxService'
@@ -111,6 +112,7 @@ export interface ImapSyncClientLike extends SyncAdapterLike {
   createFolder?(folderPath: string): Promise<void>
   renameFolder?(folderPath: string, newPath: string): Promise<void>
   deleteFolder?(folderPath: string): Promise<void>
+  appendMessage?(folderPath: string, raw: Buffer, flags?: string[], date?: Date): Promise<{ uid?: number; uidValidity?: number }>
 }
 
 export interface IpcHandlerDeps {
@@ -1692,15 +1694,27 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     recountFolderCounts(rows.map((row) => row.id))
   }
 
-  const appendSentCopy = (account: AccountRow, outboxId: string, draft: OutboxDraft, sentAt: number, smtpMessageId: string | null = null): void => {
+  const appendSentCopy = (
+    account: AccountRow,
+    outboxId: string,
+    draft: OutboxDraft,
+    sentAt: number,
+    smtpMessageId: string | null = null,
+    remotePath: string | null = null,
+  ): void => {
     let folder = db
-      .prepare("SELECT id FROM folders WHERE account_id = ? AND role = 'sent' ORDER BY created_at ASC LIMIT 1")
-      .get(account.id) as { id: string } | undefined
+      .prepare(`SELECT id, remote_path FROM folders WHERE account_id = ? AND role = 'sent'
+        ORDER BY CASE WHEN remote_path IS NOT NULL THEN 0 ELSE 1 END, created_at ASC LIMIT 1`)
+      .get(account.id) as { id: string; remote_path: string | null } | undefined
     if (!folder) {
       const folderId = randomUUID()
-      db.prepare("INSERT INTO folders(id, account_id, name, role, sync_state, created_at, updated_at) VALUES (?, ?, '已发送', 'sent', 'idle', ?, ?)")
-        .run(folderId, account.id, sentAt, sentAt)
-      folder = { id: folderId }
+      db.prepare(`INSERT INTO folders(id, account_id, remote_path, name, role, sync_state, created_at, updated_at)
+        VALUES (?, ?, ?, '已发送', 'sent', 'idle', ?, ?)`)
+        .run(folderId, account.id, remotePath, sentAt, sentAt)
+      folder = { id: folderId, remote_path: remotePath }
+    } else if (remotePath && !folder.remote_path) {
+      db.prepare('UPDATE folders SET remote_path = ?, updated_at = ? WHERE id = ?').run(remotePath, sentAt, folder.id)
+      folder = { ...folder, remote_path: remotePath }
     }
     const from = [{ name: account.display_name || account.email, email: account.email }]
     const to = draft.to.map((email) => ({ name: '', email }))
@@ -1750,6 +1764,36 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     recountFolderCounts([folder.id])
   }
 
+  // 发送/追加服务器副本前解析附件暂存文件；解析结果只保存在当前进程内存，不写回 draft_json。
+  const resolveOutboxDraftAttachments = async (outboxRow: OutboxRow): Promise<OutboxDraft> => {
+    const draft = parseOutboxDraft(outboxRow)
+    if (draft.attachments && draft.attachments.length > 0) {
+      let totalBytes = 0
+      const resolvedAttachments: NonNullable<OutboxDraft['attachments']> = []
+      for (const attachment of draft.attachments) {
+        if (!attachment.stagedId) {
+          throw new Error(`附件「${attachment.filename}」缺少本地暂存文件，请重新添加后再发送`)
+        }
+        const filePath = resolveStagedAttachmentPath(attachment.stagedId)
+        if (!filePath) throw new Error(`附件「${attachment.filename}」暂存位置无效，请重新添加后再发送`)
+        let stat
+        try {
+          stat = await fsPromises.stat(filePath)
+        } catch {
+          throw new Error(`附件「${attachment.filename}」已过期或不存在，请重新添加后再发送`)
+        }
+        if (!stat.isFile()) throw new Error(`附件「${attachment.filename}」不是有效文件，请重新添加后再发送`)
+        totalBytes += stat.size
+        if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
+          throw new Error('附件总大小超过 25MB 上限，请移除部分附件后重新发送')
+        }
+        resolvedAttachments.push({ ...attachment, size: stat.size, path: filePath })
+      }
+      draft.attachments = resolvedAttachments
+    }
+    return draft
+  }
+
   // 发信依赖按记录所属账号即时解析，供“立即发送/重试”与后台调度器共用同一套投递逻辑
   const outboxSendDeps: OutboxSendDeps = {
     send: async (outboxRow) => {
@@ -1770,31 +1814,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         from: account.email,
         ...(deps.createSmtpTransport ? { createTransport: (cfg: SmtpSenderConfig) => deps.createSmtpTransport!(cfg) } : {}),
       })
-      const draft = parseOutboxDraft(outboxRow)
-      if (draft.attachments && draft.attachments.length > 0) {
-        let totalBytes = 0
-        const resolvedAttachments: NonNullable<OutboxDraft['attachments']> = []
-        for (const attachment of draft.attachments) {
-          if (!attachment.stagedId) {
-            throw new Error(`附件「${attachment.filename}」缺少本地暂存文件，请重新添加后再发送`)
-          }
-          const filePath = resolveStagedAttachmentPath(attachment.stagedId)
-          if (!filePath) throw new Error(`附件「${attachment.filename}」暂存位置无效，请重新添加后再发送`)
-          let stat
-          try {
-            stat = await fsPromises.stat(filePath)
-          } catch {
-            throw new Error(`附件「${attachment.filename}」已过期或不存在，请重新添加后再发送`)
-          }
-          if (!stat.isFile()) throw new Error(`附件「${attachment.filename}」不是有效文件，请重新添加后再发送`)
-          totalBytes += stat.size
-          if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
-            throw new Error('附件总大小超过 25MB 上限，请移除部分附件后重新发送')
-          }
-          resolvedAttachments.push({ ...attachment, size: stat.size, path: filePath })
-        }
-        draft.attachments = resolvedAttachments
-      }
+      const draft = await resolveOutboxDraftAttachments(outboxRow)
       const info = await sender.send(draft)
       return { messageId: info.messageId }
     },
@@ -1804,12 +1824,71 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const saved = db.prepare('SELECT smtp_message_id FROM outbox WHERE id = ?').get(outboxRow.id) as
         | { smtp_message_id: string | null }
         | undefined
-      const draft = parseOutboxDraft(outboxRow)
-      appendSentCopy(account, outboxRow.id, draft, now(), saved?.smtp_message_id ?? null)
-      // 服务器已确认接收后清理本次暂存文件；已发送副本仅保留附件名，不重复占用磁盘。
-      await removeStagedAttachmentFiles(
-        (draft.attachments ?? []).flatMap((attachment) => attachment.stagedId ? [attachment.stagedId] : []),
-      )
+      const draft = await resolveOutboxDraftAttachments(outboxRow)
+      const sentAt = now()
+      let remoteSentPath: string | null = null
+      let remoteError: unknown = null
+
+      // IMAP 账号额外写入服务器“已发送”目录；失败不回滚 SMTP 已投递事实，
+      // 由 outbox.sent_append_failed 记录并在发件箱中提示用户。
+      if (account.type === 'imap' && account.imap_host && account.imap_port) {
+        const secret = revealAccountSecret(account)
+        if (!secret.ok) {
+          remoteError = new Error(secret.failure.message ?? '无法读取账号密码，无法写入服务器已发送副本')
+        } else {
+          const adapter = createImapClient({
+            host: account.imap_host,
+            port: account.imap_port,
+            security: normalizeSecurity(account.imap_security),
+            username: account.username || account.email,
+            password: secret.password,
+            timeoutMs: 20_000,
+          })
+          try {
+            const localSent = db
+              .prepare("SELECT remote_path FROM folders WHERE account_id = ? AND role = 'sent' ORDER BY created_at ASC LIMIT 1")
+              .get(account.id) as { remote_path: string | null } | undefined
+            remoteSentPath = localSent?.remote_path ?? null
+            if (!remoteSentPath) {
+              const remoteFolders = await adapter.listFolders()
+              remoteSentPath = remoteFolders.find((folder) => folder.role === 'sent')?.path ?? null
+            }
+            if (!remoteSentPath) throw new Error('服务器上没有已发送目录，无法写入服务器副本')
+            if (!adapter.appendMessage) throw new Error('当前 IMAP 客户端不支持追加已发送副本')
+            const raw = await buildRawMimeMessage({
+              draft,
+              from: { name: account.display_name || account.email, address: account.email },
+              messageId: saved?.smtp_message_id ?? null,
+              date: new Date(sentAt),
+            })
+            await adapter.appendMessage(remoteSentPath, raw, ['\\Seen'], new Date(sentAt))
+            logSync({
+              scope: 'sync',
+              accountId: account.id,
+              message: `已向服务器目录追加已发送副本：${remoteSentPath}`,
+            })
+          } catch (error) {
+            remoteError = error
+            logSync({
+              scope: 'sync',
+              accountId: account.id,
+              message: `追加服务器已发送副本失败：${error instanceof Error ? error.message : String(error)}`,
+            })
+          } finally {
+            await adapter.logout().catch(() => undefined)
+          }
+        }
+      }
+
+      try {
+        appendSentCopy(account, outboxRow.id, draft, sentAt, saved?.smtp_message_id ?? null, remoteSentPath)
+      } finally {
+        // SMTP 已成功，无论服务器副本追加是否成功都清理暂存附件，避免永久占用本地空间。
+        await removeStagedAttachmentFiles(
+          (draft.attachments ?? []).flatMap((attachment) => attachment.stagedId ? [attachment.stagedId] : []),
+        )
+      }
+      if (remoteError) throw remoteError instanceof Error ? remoteError : new Error('追加服务器已发送副本失败')
     },
   }
 

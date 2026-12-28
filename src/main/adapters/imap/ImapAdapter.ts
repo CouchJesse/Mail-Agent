@@ -80,6 +80,8 @@ export interface ImapClientLike {
   mailboxCreate?(path: string): Promise<unknown>
   mailboxRename?(path: string, newPath: string): Promise<unknown>
   mailboxDelete?(path: string): Promise<unknown>
+  // 云端追加原始邮件（写入已发送/草稿）
+  append?(path: string, content: string | Buffer, flags?: string[], idate?: Date | string): Promise<{ uid?: number; uidValidity?: bigint | number } | false>
   on(event: string, listener: (...args: unknown[]) => void): void
   idle?(): Promise<boolean>
 }
@@ -237,6 +239,7 @@ export function createImapFlowClient(config: ImapAdapterConfig): ImapClientLike 
     mailboxCreate: async (path) => await flow.mailboxCreate(path),
     mailboxRename: async (path, newPath) => await flow.mailboxRename(path, newPath),
     mailboxDelete: async (path) => await flow.mailboxDelete(path),
+    append: async (path, content, flags, idate) => await flow.append(path, content, flags, idate),
     search: async (query, options) => await flow.search(query as never, options as never),
     fetch: (range, query, options) => flow.fetch(range, query as never, options as never) as unknown as AsyncIterable<ImapFetchMessage>,
     fetchOne: async (range, query, options) => (await flow.fetchOne(range, query as never, options as never)) as unknown as ImapFetchMessage | false,
@@ -473,6 +476,24 @@ export class ImapAdapter {
     if (!client.mailboxDelete) throw new Error('当前 IMAP 客户端不支持删除目录')
     if (!folderPath.trim() || /[\r\n]/.test(folderPath)) throw new Error('目录路径无效')
     await client.mailboxDelete(folderPath)
+  }
+
+  async appendMessage(
+    folderPath: string,
+    raw: Buffer,
+    flags: string[] = ['\\Seen'],
+    date: Date = new Date(),
+  ): Promise<{ uid?: number; uidValidity?: number }> {
+    const client = await this.connectedClient()
+    if (!client.append) throw new Error('当前 IMAP 客户端不支持追加邮件（APPEND）')
+    if (!folderPath.trim() || /[\r\n]/.test(folderPath)) throw new Error('目标目录路径无效')
+    if (!Buffer.isBuffer(raw) || raw.length === 0) throw new Error('追加的邮件内容为空')
+    const result = await client.append(folderPath, raw, flags, date)
+    if (result === false) throw new Error('服务端未确认追加邮件（APPEND 失败）')
+    return {
+      ...(typeof result?.uid === 'number' ? { uid: result.uid } : {}),
+      ...(result?.uidValidity != null ? { uidValidity: Number(result.uidValidity) } : {}),
+    }
   }
 
   async idle(onChange: (event: ImapChangeEvent) => void): Promise<void> {

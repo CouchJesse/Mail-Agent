@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer'
 import type { OutboxDraft } from '../../services/send/OutboxService'
+import { buildComposedMail } from '../../services/send/mime'
 import { buildSmtpSecurityOptions } from '../transportSecurity'
 
 export interface SmtpSenderConfig {
@@ -49,26 +50,10 @@ export class SmtpSender {
 
   async send(draft: OutboxDraft): Promise<SmtpMessageInfo> {
     const create = this.options.createTransport ?? defaultCreateTransport
-    const attachments = (draft.attachments ?? []).map((attachment) => {
-      if (!attachment.path) throw new Error(`附件「${attachment.filename}」缺少本地暂存文件，请重新添加后再发送`)
-      return {
-        filename: attachment.filename,
-        path: attachment.path,
-        ...(attachment.contentType ? { contentType: attachment.contentType } : {}),
-      }
-    })
+    const message = buildComposedMail(draft, this.options.from)
     const transport = create(this.options.config)
     try {
-      const info = await transport.sendMail({
-        from: this.options.from,
-        to: draft.to,
-        cc: draft.cc,
-        bcc: draft.bcc ?? [],
-        subject: draft.subject,
-        text: draft.bodyText,
-        html: draft.bodyHtml,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      })
+      const info = await transport.sendMail(message)
       return { messageId: info.messageId }
     } finally {
       transport.close?.()

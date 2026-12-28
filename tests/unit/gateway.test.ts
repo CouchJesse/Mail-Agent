@@ -238,16 +238,24 @@ describe('AIGateway', () => {
   })
 
   it('AbortSignal 立即中止并分类为 cancelled，不重试', async () => {
+    let markRequestReceived: () => void = () => undefined
+    const requestReceived = new Promise<void>((resolve) => {
+      markRequestReceived = resolve
+    })
     const server = await startServer((_req, res) => {
+      markRequestReceived()
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.flushHeaders()
     })
     const controller = new AbortController()
     const gateway = new AIGateway({ sleep: async () => {} })
-    setTimeout(() => controller.abort(), 15)
-    await expect(
-      gateway.run(baseRequest({ baseUrl: server.url, signal: controller.signal, timeouts: { firstTokenMs: 5000 } }))
-    ).rejects.toMatchObject({ category: 'cancelled' })
+    // 等请求确实到达服务器后再中止，避免高并发下 15ms 定时器先于请求发出的竞态。
+    const runPromise = gateway
+      .run(baseRequest({ baseUrl: server.url, signal: controller.signal, timeouts: { firstTokenMs: 5000 } }))
+      .catch((error: unknown) => error)
+    await requestReceived
+    controller.abort()
+    expect(await runPromise).toMatchObject({ category: 'cancelled' })
     expect(server.requests).toHaveLength(1)
   })
 })
