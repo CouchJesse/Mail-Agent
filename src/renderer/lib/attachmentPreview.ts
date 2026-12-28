@@ -23,10 +23,13 @@ const TEXT_EXTENSIONS = new Set([
   'htm',
 ])
 
-export type AttachmentPreviewKind = 'image' | 'text' | 'unsupported'
+const DOCUMENT_EXTENSIONS = new Set(['pdf', 'docx', 'xlsx'])
+
+export type AttachmentPreviewKind = 'image' | 'text' | 'document' | 'unsupported'
 
 export const MAX_IMAGE_PREVIEW_BYTES = 10 * 1024 * 1024
 export const MAX_TEXT_PREVIEW_BYTES = 256 * 1024
+export const MAX_DOCUMENT_PREVIEW_BYTES = 10 * 1024 * 1024
 
 function extensionOf(name: string): string {
   const base = name.split(/[\\/]/).pop() ?? name
@@ -38,6 +41,7 @@ export function attachmentPreviewKind(name: string): AttachmentPreviewKind {
   const extension = extensionOf(name)
   if (extension in IMAGE_MIME_BY_EXTENSION) return 'image'
   if (TEXT_EXTENSIONS.has(extension)) return 'text'
+  if (DOCUMENT_EXTENSIONS.has(extension)) return 'document'
   return 'unsupported'
 }
 

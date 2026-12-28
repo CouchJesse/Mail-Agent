@@ -67,6 +67,15 @@ export interface AttachmentDto {
   textStatus: string
 }
 
+export interface AttachmentPreviewTextResult {
+  status: 'done' | 'skipped' | 'failed'
+  extractor: string
+  text: string
+  truncated: boolean
+  message: string | null
+  reason: string | null
+}
+
 export interface MessageLabelDto {
   name: string
   source: string
@@ -547,6 +556,7 @@ export interface IpcResponseMap {
   'mail:downloadAttachment': IpcResult<{
     attachment: { name: string; contentType: string; size: number; contentBase64: string }
   }>
+  'mail:previewAttachmentText': IpcResult<{ result: AttachmentPreviewTextResult }>
   'mail:applyAction': IpcResult<ApplyActionResponse>
   'mail:label': IpcResult<LabelResponse>
   'mail:print': IpcResult<PrintEmailResponse>

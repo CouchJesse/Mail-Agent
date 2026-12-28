@@ -67,6 +67,7 @@ import { invoke } from '@/lib/ipc'
 import {
   attachmentPreviewKind,
   imageMimeForPreview,
+  MAX_DOCUMENT_PREVIEW_BYTES,
   MAX_IMAGE_PREVIEW_BYTES,
   MAX_TEXT_PREVIEW_BYTES,
   truncateTextPreview,
@@ -91,7 +92,7 @@ type AttachmentPreviewState =
   | { attachment: ReadingAttachment; status: 'loading' }
   | { attachment: ReadingAttachment; status: 'error'; error: string }
   | { attachment: ReadingAttachment; status: 'image'; dataUrl: string }
-  | { attachment: ReadingAttachment; status: 'text'; text: string; truncated: boolean }
+  | { attachment: ReadingAttachment; status: 'text'; text: string; truncated: boolean; extracted?: boolean }
 
 function JoinMeetingDialog({
   open,
@@ -368,6 +369,42 @@ export function ReadingPane({
       })
       return
     }
+    if (kind === 'document') {
+      if (bytes.length > MAX_DOCUMENT_PREVIEW_BYTES) {
+        setPreviewState({
+          attachment,
+          status: 'error',
+          error: '文档超过 10MB，无法提取文本预览，请下载后查看',
+        })
+        return
+      }
+      const extracted = await invoke('mail:previewAttachmentText', {
+        filename: fetched.attachment.name,
+        contentType: fetched.attachment.contentType,
+        contentBase64: fetched.attachment.contentBase64,
+      })
+      if (previewRequestRef.current !== requestId) return
+      if (!extracted.ok) {
+        setPreviewState({ attachment, status: 'error', error: extracted.message ?? '提取文档文本失败' })
+        return
+      }
+      if (extracted.result.status !== 'done') {
+        setPreviewState({
+          attachment,
+          status: 'error',
+          error: extracted.result.message ?? '未提取到可读文本，请下载后查看',
+        })
+        return
+      }
+      setPreviewState({
+        attachment,
+        status: 'text',
+        text: extracted.result.text,
+        truncated: extracted.result.truncated,
+        extracted: true,
+      })
+      return
+    }
     const sample = bytes.length > MAX_TEXT_PREVIEW_BYTES ? bytes.subarray(0, MAX_TEXT_PREVIEW_BYTES) : bytes
     const decoded = new TextDecoder('utf-8', { fatal: false }).decode(sample)
     const preview = truncateTextPreview(decoded)
@@ -376,6 +413,7 @@ export function ReadingPane({
       status: 'text',
       text: preview.text,
       truncated: bytes.length > MAX_TEXT_PREVIEW_BYTES || preview.truncated,
+      extracted: false,
     })
   }
 
@@ -974,6 +1012,11 @@ export function ReadingPane({
           )}
           {previewState?.status === 'text' && (
             <>
+              {previewState.extracted && (
+                <p className="text-[11px] text-muted-foreground">
+                  已通过受控解析提取文档文本；原始版式、图片与样式不保留。
+                </p>
+              )}
               <pre className="max-h-[62vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/20 p-3 font-mono text-xs">
                 {previewState.text}
               </pre>

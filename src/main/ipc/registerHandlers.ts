@@ -53,7 +53,12 @@ import { ProviderService, ProviderServiceError } from '../services/ai/providerSe
 import { LabelService } from '../services/ai/labelService'
 import { SemanticSearchService } from '../services/ai/semanticSearch'
 import { UsageService } from '../services/ai/usageService'
-import { AttachmentExtractService } from '../services/ai/attachmentExtract'
+import {
+  AttachmentExtractService,
+  MAX_ATTACHMENT_INPUT_BYTES,
+  type AttachmentTextResult,
+} from '../services/ai/attachmentExtract'
+import { runExtractInWorker } from '../services/ai/extractWorkerRunner'
 import type { AiSettingKey } from '../../shared/aiContracts'
 import type {
   AgentEvent,
@@ -166,6 +171,10 @@ export interface IpcHandlerDeps {
   // 写信附件暂存目录与原生文件选择器（桌面端注入；未注入时附件入口明确不可用）。
   attachmentStagingDir?: string
   pickAttachmentFiles?: () => Promise<string[]>
+  previewAttachmentText?: (
+    input: { filename: string; contentType: string | null; content: Buffer },
+    maxChars: number,
+  ) => Promise<AttachmentTextResult>
   // 桌面端设置生效回调（例如开机启动需要立即调用 Electron 登录项 API）
   onSettingChanged?: (key: string, value: unknown) => void
 }
@@ -397,6 +406,22 @@ const printEmailSchema = z
     text: z.string().max(1_000_000).optional(),
   })
   .refine((value) => Boolean(value.html?.trim() || value.text?.trim()), '打印内容不能为空')
+
+const ATTACHMENT_PREVIEW_BASE64_MAX = Math.ceil(MAX_ATTACHMENT_INPUT_BYTES / 3) * 4
+const ATTACHMENT_PREVIEW_MAX_CHARS = 100_000
+const attachmentPreviewTextSchema = z.object({
+  filename: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), '附件名称包含非法字符'),
+  contentType: z.string().max(200).nullable().optional(),
+  contentBase64: z
+    .string()
+    .min(1)
+    .max(ATTACHMENT_PREVIEW_BASE64_MAX)
+    .regex(/^[A-Za-z0-9+/]+={0,2}$/, '附件内容不是有效的 Base64'),
+})
 
 const STAGED_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_SEND_ATTACHMENT_BYTES = 25 * 1024 * 1024
@@ -3043,6 +3068,34 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         }
       } finally {
         await adapter.logout().catch(() => undefined)
+      }
+    },
+
+    'mail:previewAttachmentText': async (payload) => {
+      const parsed = parsePayload(attachmentPreviewTextSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const content = Buffer.from(parsed.data.contentBase64, 'base64')
+      if (content.byteLength === 0) return validationFailure('附件内容为空，无法预览')
+      if (content.byteLength > MAX_ATTACHMENT_INPUT_BYTES) {
+        return { ok: false, code: 'INPUT_TOO_LARGE', message: '附件超过 10MB 解析上限，无法内联预览，请下载后打开' }
+      }
+      try {
+        const extract = deps.previewAttachmentText ?? ((input, maxChars) => runExtractInWorker(input, maxChars))
+        const result = await extract(
+          {
+            filename: parsed.data.filename,
+            contentType: parsed.data.contentType ?? null,
+            content,
+          },
+          ATTACHMENT_PREVIEW_MAX_CHARS,
+        )
+        return ok({ result })
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `提取附件文本预览失败：${error.message}` : '提取附件文本预览失败',
+        }
       }
     },
 

@@ -2,7 +2,7 @@ export const IPC_CHANNELS = [
   'accounts:list', 'accounts:save', 'accounts:test', 'accounts:sync', 'accounts:oauthStart',
   'accounts:delete', 'accounts:batchDelete', 'accounts:update', 'accounts:batchUpdate',
   'accounts:data', 'accounts:export', 'accounts:audit',
-  'mail:listMessages', 'mail:listFolders', 'mail:folderAction', 'mail:getThread', 'mail:fetchBody', 'mail:applyAction', 'mail:downloadAttachment',
+  'mail:listMessages', 'mail:listFolders', 'mail:folderAction', 'mail:getThread', 'mail:fetchBody', 'mail:applyAction', 'mail:downloadAttachment', 'mail:previewAttachmentText',
   'mail:label',
   'mail:print',
   'eml:current',
