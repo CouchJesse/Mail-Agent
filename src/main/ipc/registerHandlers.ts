@@ -1841,7 +1841,9 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
               .replace(/</g, '&lt;')
               .replace(/>/g, '&gt;')
               .replace(/\n/g, '<br/>')
-            draft.bodyHtml = `${draft.bodyHtml ?? ''}<div class="mailagent-signature" style="margin-top:16px">${signatureHtml}</div>`
+            if (draft.bodyHtml) {
+              draft.bodyHtml = `${draft.bodyHtml}<div class="mailagent-signature" style="margin-top:16px">${signatureHtml}</div>`
+            }
             draft.bodyText = draft.bodyText.trim()
               ? `${draft.bodyText}\n\n-- \n${content}`
               : `-- \n${content}`

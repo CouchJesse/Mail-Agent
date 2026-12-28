@@ -104,6 +104,30 @@ describe('签名在草稿与发信链路中的真实应用', () => {
     expect(sentMessages[0].text).toBe('正文')
   })
 
+  it('纯文本正文发送时不生成 HTML 正文，签名只追加到纯文本', async () => {
+    const res = await handlers['send:queue']({
+      accountId: 'a1',
+      draft: {
+        subject: '纯文本邮件',
+        bodyText: '纯文本正文',
+        bodyHtml: '',
+        to: ['target@example.com'],
+        cc: [],
+        signatureId: 'sig1',
+      },
+    })
+    expect(res).toMatchObject({ ok: true, state: 'sent' })
+    expect(sentMessages).toHaveLength(1)
+    expect(sentMessages[0].html).toBeFalsy()
+    expect(sentMessages[0].text).toContain('纯文本正文')
+    expect(sentMessages[0].text).toContain('-- \n李强\n销售经理 <sales@example.com>')
+    const sentCopy = db.prepare("SELECT body_text, body_html FROM messages WHERE source = 'send'").get() as
+      | { body_text: string; body_html: string | null }
+      | undefined
+    expect(sentCopy?.body_html).toBeFalsy()
+    expect(sentCopy?.body_text).toContain('销售经理')
+  })
+
   it('草稿保存与列出保留 signatureId，但不提前把签名写入正文', async () => {
     const saved = await handlers['drafts:save']({
       accountId: 'a1',
@@ -125,5 +149,24 @@ describe('签名在草稿与发信链路中的真实应用', () => {
     })
     const listed = await handlers['drafts:list']({})
     expect(listed.ok && listed.drafts[0]).toMatchObject({ signatureId: 'sig1' })
+  })
+
+  it('纯文本草稿保留正文文本且不写入 HTML 正文', async () => {
+    const saved = await handlers['drafts:save']({
+      accountId: 'a1',
+      draft: {
+        subject: '纯文本草稿',
+        bodyText: '第一段\n\n第二段',
+        bodyHtml: '',
+        to: ['target@example.com'],
+        cc: [],
+      },
+    })
+    expect(saved.ok).toBe(true)
+    if (!saved.ok) return
+    expect(saved.draft.bodyHtml).toBeFalsy()
+    expect(saved.draft.bodyText).toBe('第一段\n\n第二段')
+    const listed = await handlers['drafts:list']({})
+    expect(listed.ok && listed.drafts[0].bodyHtml).toBeFalsy()
   })
 })

@@ -24,6 +24,7 @@ export interface ComposePreferences {
   quoteOriginal: boolean
   afterSend: 'list' | 'stay'
   attachmentLimitMb: number
+  defaultBodyMode: 'html' | 'plain'
 }
 
 export const DEFAULT_COMPOSE_PREFERENCES: ComposePreferences = {
@@ -31,6 +32,7 @@ export const DEFAULT_COMPOSE_PREFERENCES: ComposePreferences = {
   quoteOriginal: true,
   afterSend: 'list',
   attachmentLimitMb: 25,
+  defaultBodyMode: 'html',
 }
 
 const MAX_LIBRARY_ITEMS = 100
@@ -94,5 +96,6 @@ export function normalizeComposePreferences(value: unknown): ComposePreferences 
       typeof record.attachmentLimitMb === 'number' && Number.isFinite(record.attachmentLimitMb)
         ? Math.min(25, Math.max(1, Math.round(record.attachmentLimitMb)))
         : DEFAULT_COMPOSE_PREFERENCES.attachmentLimitMb,
+    defaultBodyMode: record.defaultBodyMode === 'plain' ? 'plain' : 'html',
   }
 }

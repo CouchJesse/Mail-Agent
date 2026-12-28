@@ -261,6 +261,7 @@ export function SettingsPage() {
   const [composeQuoteOriginal, setComposeQuoteOriginal] = useState(true)
   const [composeAfterSend, setComposeAfterSend] = useState<'list' | 'stay'>('list')
   const [composeAttachmentLimitMb, setComposeAttachmentLimitMb] = useState(25)
+  const [composeDefaultBodyMode, setComposeDefaultBodyMode] = useState<'html' | 'plain'>('html')
   const [signatureOpen, setSignatureOpen] = useState(false)
   const [signatureEditingId, setSignatureEditingId] = useState<string | null>(null)
   const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '全部账号', scene: '新邮件 / 回复', content: '' })
@@ -376,6 +377,7 @@ export function SettingsPage() {
           setComposeQuoteOriginal(preferences.quoteOriginal)
           setComposeAfterSend(preferences.afterSend)
           setComposeAttachmentLimitMb(preferences.attachmentLimitMb)
+          setComposeDefaultBodyMode(preferences.defaultBodyMode)
         }
       } catch {
         // 读取失败时使用当前空库/演示数据
@@ -409,12 +411,14 @@ export function SettingsPage() {
     quoteOriginal?: boolean
     afterSend?: 'list' | 'stay'
     attachmentLimitMb?: number
+    defaultBodyMode?: 'html' | 'plain'
   }): Promise<boolean> {
     return saveSetting(COMPOSE_PREFERENCES_SETTING_KEY, {
       defaultAccountId: composeDefaultAccountId,
       quoteOriginal: composeQuoteOriginal,
       afterSend: composeAfterSend,
       attachmentLimitMb: composeAttachmentLimitMb,
+      defaultBodyMode: composeDefaultBodyMode,
       ...patch,
     })
   }
@@ -447,6 +451,14 @@ export function SettingsPage() {
     setComposeAttachmentLimitMb(normalized)
     if (await persistComposePreferences({ attachmentLimitMb: normalized })) return
     setComposeAttachmentLimitMb(previous)
+  }
+
+  async function updateComposeDefaultBodyMode(value: string): Promise<void> {
+    const previous = composeDefaultBodyMode
+    const next: 'html' | 'plain' = value === 'plain' ? 'plain' : 'html'
+    setComposeDefaultBodyMode(next)
+    if (await persistComposePreferences({ defaultBodyMode: next })) return
+    setComposeDefaultBodyMode(previous)
   }
 
   useEffect(() => {
@@ -1217,8 +1229,14 @@ export function SettingsPage() {
                           </SelectContent>
                         </Select>
                       </SettingRow>
-                      <SettingRow title="默认正文格式" description="当前版本仅支持富文本；纯文本默认格式尚未接入">
-                        <Select defaultValue="html" disabled>
+                      <SettingRow
+                        title="默认正文格式"
+                        description="新写信会话的初始正文格式；纯文本模式会隐藏格式工具栏，保存草稿与发送时仅使用纯文本"
+                      >
+                        <Select
+                          value={composeDefaultBodyMode}
+                          onValueChange={(value) => void updateComposeDefaultBodyMode(value)}
+                        >
                           <SelectTrigger size="sm" className="w-28">
                             <SelectValue />
                           </SelectTrigger>

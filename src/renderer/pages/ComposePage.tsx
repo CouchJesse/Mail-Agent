@@ -77,6 +77,7 @@ import {
   buildReplyRecipients,
   canSendCompose,
   htmlToPlainText,
+  serializeComposeBody,
   isValidEmail,
   preserveDraftOnFailure,
   validateAttachments,
@@ -609,6 +610,8 @@ export function ComposePage() {
   })
   const [composePreferencesLoaded, setComposePreferencesLoaded] = useState(isMockSource)
   const defaultAccountAppliedRef = useRef(false)
+  const bodyModeAppliedRef = useRef(false)
+  const [plainTextMode, setPlainTextMode] = useState(false)
   const [scheduled, setScheduled] = useState(false)
   const [sendAt, setSendAt] = useState(defaultSendAt)
   const [sending, setSending] = useState(false)
@@ -758,6 +761,35 @@ export function ComposePage() {
     },
   })
 
+  function applyBodyMode(nextPlain: boolean, notify = true): void {
+    bodyModeAppliedRef.current = true
+    if (nextPlain === plainTextMode) return
+    if (nextPlain && editor) {
+      editor.commands.setContent(plainTextToHtml(editor.getText()))
+    }
+    setPlainTextMode(nextPlain)
+    if (notify) {
+      toast.info(
+        nextPlain
+          ? '已切换为纯文本模式，保存草稿和发送时仅使用纯文本正文'
+          : '已切换为富文本模式',
+      )
+    }
+  }
+
+  useEffect(() => {
+    if (!composePreferencesLoaded || bodyModeAppliedRef.current || paramDraftId) return
+    bodyModeAppliedRef.current = true
+    if (composePreferences.defaultBodyMode !== 'plain') return
+    if (editor) editor.commands.setContent(plainTextToHtml(editor.getText()))
+    setPlainTextMode(true)
+  }, [
+    composePreferences.defaultBodyMode,
+    composePreferencesLoaded,
+    editor,
+    paramDraftId,
+  ])
+
   const mapDraftAttachments = (items: MailDraft['attachments']): ComposeAttachment[] =>
     (items ?? []).map((item) => ({
       id: item.id,
@@ -783,7 +815,7 @@ export function ComposePage() {
       return
     }
     const html = editor?.getHTML() ?? ''
-    const text = htmlToPlainText(html)
+    const { bodyText: text, bodyHtml } = serializeComposeBody(html, plainTextMode)
     if (!subject.trim() && !text.trim()) {
       if (!silent) toast.info('草稿内容为空，未保存')
       return
@@ -795,7 +827,7 @@ export function ComposePage() {
         draft: {
           subject,
           bodyText: text,
-          bodyHtml: html,
+          bodyHtml,
           to: to.map((recipient) => recipient.email),
           cc: cc.map((recipient) => recipient.email),
           bcc: bcc.map((recipient) => recipient.email),
@@ -852,6 +884,21 @@ export function ComposePage() {
     setDrafts(res.ok ? res.drafts : [])
   }
 
+  function restoreDraftBody(draft: MailDraft): void {
+    bodyModeAppliedRef.current = true
+    if (draft.bodyHtml) {
+      editor?.commands.setContent(draft.bodyHtml)
+      setPlainTextMode(false)
+      return
+    }
+    if (draft.bodyText) {
+      editor?.commands.setContent(plainTextToHtml(draft.bodyText))
+      setPlainTextMode(true)
+      return
+    }
+    setPlainTextMode(composePreferences.defaultBodyMode === 'plain')
+  }
+
   const applyDraft = (draft: MailDraft) => {
     setDraftId(draft.id)
     setDraftSavedAt(draft.updatedAt)
@@ -863,7 +910,7 @@ export function ComposePage() {
     signatureTouchedRef.current = true
     setSignature(draft.signatureId ?? '')
     setAttachments(mapDraftAttachments(draft.attachments))
-    if (draft.bodyHtml) editor?.commands.setContent(draft.bodyHtml)
+    restoreDraftBody(draft)
     setDraftsOpen(false)
     toast.success(`已打开草稿 ${formatClock(draft.updatedAt)}`)
   }
@@ -908,7 +955,7 @@ export function ComposePage() {
         signatureTouchedRef.current = true
         setSignature(hit.signatureId ?? '')
         setAttachments(mapDraftAttachments(hit.attachments))
-        if (hit.bodyHtml) editor.commands.setContent(hit.bodyHtml)
+        restoreDraftBody(hit)
         toast.success(`已恢复草稿 ${formatClock(hit.updatedAt)}`)
       })
     }, 0)
@@ -1246,6 +1293,8 @@ export function ComposePage() {
     setOriginalError(null)
     setOriginalLoading(false)
     setOriginalReady(true)
+    bodyModeAppliedRef.current = true
+    setPlainTextMode(composePreferences.defaultBodyMode === 'plain')
     editor?.commands.clearContent()
     navigate('/compose?mode=new', { replace: true })
   }
@@ -1263,14 +1312,15 @@ export function ComposePage() {
     }
     setSending(true)
     const html = editor?.getHTML() ?? ''
+    const { bodyText, bodyHtml } = serializeComposeBody(html, plainTextMode)
     const draft: ComposeDraft = {
       accountId: effectiveAccountId,
       to: to.map((recipient) => recipient.email),
       cc: cc.map((recipient) => recipient.email),
       bcc: bcc.map((recipient) => recipient.email),
       subject,
-      bodyHtml: html,
-      bodyText: htmlToPlainText(html),
+      bodyHtml,
+      bodyText,
       signatureId: signature || undefined,
       attachments: attachments.map((attachment) => ({
         id: attachment.id,
@@ -1662,7 +1712,13 @@ export function ComposePage() {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-0.5 border-b bg-muted/20 px-3 py-1.5">
+          <div
+            className={
+              plainTextMode
+                ? 'hidden'
+                : 'flex flex-wrap items-center gap-0.5 border-b bg-muted/20 px-3 py-1.5'
+            }
+          >
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button variant="ghost" size="icon-sm" aria-label="加粗" onClick={() => exec('bold', '加粗')}>
@@ -1765,10 +1821,49 @@ export function ComposePage() {
               <WandSparklesIcon data-icon="inline-start" />
               AI 润色
             </Button>
-            <Button variant="ghost" size="sm" className="ml-auto text-xs" onClick={() => toast.info('已切换为纯文本模式（将丢失格式）')}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto text-xs"
+              onClick={() => applyBodyMode(true)}
+            >
               纯文本
             </Button>
           </div>
+
+          {plainTextMode && (
+            <div className="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-1.5 text-xs">
+              <Badge variant="outline" className="text-[10px]">
+                纯文本模式
+              </Badge>
+              <span className="text-muted-foreground">
+                格式工具栏已隐藏；保存草稿和发送时仅使用纯文本正文，不再包含 HTML。
+              </span>
+              <div className="ml-auto flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-xs"
+                  onClick={() => setTemplateOpen(true)}
+                >
+                  <FileTextIcon data-icon="inline-start" />
+                  模板
+                </Button>
+                <Button variant="ghost" size="sm" className="text-xs" onClick={openPolish}>
+                  <WandSparklesIcon data-icon="inline-start" />
+                  AI 润色
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-xs"
+                  onClick={() => applyBodyMode(false)}
+                >
+                  切换到富文本
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="px-4 py-3">
             <EditorContent editor={editor} />

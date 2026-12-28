@@ -117,6 +117,14 @@ export function htmlToPlainText(html: string): string {
     .trim()
 }
 
+/** 纯文本模式只提交 bodyText，HTML 置空，避免发送时附带富文本正文。 */
+export function serializeComposeBody(html: string, plainTextMode: boolean): { bodyText: string; bodyHtml: string } {
+  return {
+    bodyText: htmlToPlainText(html),
+    bodyHtml: plainTextMode ? '' : html,
+  }
+}
+
 // 幂等令牌：同一写信会话的重复提交（连点/请求重放）只投递一次；内容变化视为新的发送意图
 export function composeClientToken(baseToken: string, draft: ComposeDraft): string {
   const payload = [

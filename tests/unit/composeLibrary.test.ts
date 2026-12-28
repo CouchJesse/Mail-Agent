@@ -38,26 +38,33 @@ describe('签名与模板设置规范化', () => {
         quoteOriginal: false,
         afterSend: 'stay',
         attachmentLimitMb: 12.4,
+        defaultBodyMode: 'plain',
       }),
     ).toEqual({
       defaultAccountId: 'account-1',
       quoteOriginal: false,
       afterSend: 'stay',
       attachmentLimitMb: 12,
+      defaultBodyMode: 'plain',
     })
     expect(normalizeComposePreferences({ defaultAccountId: 42, quoteOriginal: 'false' })).toEqual({
       defaultAccountId: '',
       quoteOriginal: true,
       afterSend: 'list',
       attachmentLimitMb: 25,
+      defaultBodyMode: 'html',
     })
     expect(normalizeComposePreferences(null)).toEqual({
       defaultAccountId: '',
       quoteOriginal: true,
       afterSend: 'list',
       attachmentLimitMb: 25,
+      defaultBodyMode: 'html',
     })
     expect(normalizeComposePreferences({ attachmentLimitMb: 999 })).toMatchObject({ attachmentLimitMb: 25 })
     expect(normalizeComposePreferences({ attachmentLimitMb: -3 })).toMatchObject({ attachmentLimitMb: 1 })
+    expect(normalizeComposePreferences({ defaultBodyMode: 'weird' })).toMatchObject({
+      defaultBodyMode: 'html',
+    })
   })
 })

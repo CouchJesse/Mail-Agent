@@ -6,6 +6,7 @@ import {
   htmlToPlainText,
   isValidEmail,
   preserveDraftOnFailure,
+  serializeComposeBody,
   validateAttachments,
   validateSendAt,
   type ComposeDraft,
@@ -170,5 +171,16 @@ describe('compose outbox payload and failure retry', () => {
     expect(htmlToPlainText('<p>你好<br/>世界</p><p>第二段 &amp; 结束</p>')).toBe(
       '你好\n世界\n\n第二段 & 结束'
     )
+  })
+
+  it('纯文本模式仅提交正文文本，富文本模式保留 HTML', () => {
+    expect(serializeComposeBody('<p>你好<br/>世界</p>', true)).toEqual({
+      bodyText: '你好\n世界',
+      bodyHtml: '',
+    })
+    expect(serializeComposeBody('<p>你好</p>', false)).toEqual({
+      bodyText: '你好',
+      bodyHtml: '<p>你好</p>',
+    })
   })
 })
