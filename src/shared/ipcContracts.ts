@@ -298,6 +298,7 @@ export interface SendQueueDraft {
   to: string[]
   cc: string[]
   bcc?: string[]
+  signatureId?: string
   attachments?: Array<{ filename: string; size?: number; stagedId?: string; contentType?: string }>
 }
 
@@ -505,6 +506,7 @@ export interface DraftDto {
   bcc: string[]
   bodyText: string
   bodyHtml: string | null
+  signatureId: string | null
   attachments: Array<{ id: string; name: string; sizeBytes: number }>
   updatedAt: number
 }

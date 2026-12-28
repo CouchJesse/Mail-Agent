@@ -86,6 +86,14 @@ import { cn } from '@/lib/utils'
 import type { AiSettingsDto } from '../../shared/aiContracts'
 import { isAiPrivacyAccepted } from '../../shared/aiPrivacy'
 import type { UpdateCheckResult, UpdateDownloadResult } from '../../shared/updateContracts'
+import {
+  normalizeSignatures,
+  normalizeTemplates,
+  SIGNATURES_SETTING_KEY,
+  TEMPLATES_SETTING_KEY,
+  type MailSignature,
+  type MailTemplate,
+} from '../../shared/composeLibrary'
 
 const navGroups = [
   {
@@ -241,12 +249,17 @@ export function SettingsPage() {
   const [dndEnd, setDndEnd] = useState('08:00')
 
   // 写信
-  const [signatures, setSignatures] = useState(() => prototypeMock.settingsSignatures.map((item) => ({ ...item })))
-  const [templates, setTemplates] = useState(() => prototypeMock.settingsTemplates.map((item) => ({ ...item })))
+  const [signatures, setSignatures] = useState<MailSignature[]>(() =>
+    prototypeMock.settingsSignatures.map((item) => ({ ...item })),
+  )
+  const [templates, setTemplates] = useState<MailTemplate[]>(() =>
+    prototypeMock.settingsTemplates.map((item) => ({ ...item, body: '' })),
+  )
   const [signatureOpen, setSignatureOpen] = useState(false)
-  const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '工作邮箱', scene: '新邮件 / 回复', content: '' })
+  const [signatureEditingId, setSignatureEditingId] = useState<string | null>(null)
+  const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '全部账号', scene: '新邮件 / 回复', content: '' })
   const [templateOpen, setTemplateOpen] = useState(false)
-  const [templateDraft, setTemplateDraft] = useState({ name: '', category: '销售', scope: '全部账号', subject: '' })
+  const [templateDraft, setTemplateDraft] = useState({ name: '', category: '销售', scope: '全部账号', subject: '', body: '' })
 
   // 通讯录与日历
   const [autoCollect, setAutoCollect] = useState(false)
@@ -336,6 +349,45 @@ export function SettingsPage() {
     setter(value)
     if (await saveSetting(key, value)) return
     setter(previous)
+  }
+
+  useEffect(() => {
+    if (isMockEnabled || !hasDesktopBridge()) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const [signatureResult, templateResult] = await Promise.all([
+          invoke('settings:get', { key: SIGNATURES_SETTING_KEY }),
+          invoke('settings:get', { key: TEMPLATES_SETTING_KEY }),
+        ])
+        if (cancelled) return
+        if (signatureResult.ok) setSignatures(normalizeSignatures(signatureResult.value))
+        if (templateResult.ok) setTemplates(normalizeTemplates(templateResult.value))
+      } catch {
+        // 读取失败时使用当前空库/演示数据
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function persistSignatures(next: MailSignature[]): Promise<boolean> {
+    const previous = signatures
+    setSignatures(next)
+    if (isMockEnabled) return true
+    if (await saveSetting(SIGNATURES_SETTING_KEY, next)) return true
+    setSignatures(previous)
+    return false
+  }
+
+  async function persistTemplates(next: MailTemplate[]): Promise<boolean> {
+    const previous = templates
+    setTemplates(next)
+    if (isMockEnabled) return true
+    if (await saveSetting(TEMPLATES_SETTING_KEY, next)) return true
+    setTemplates(previous)
+    return false
   }
 
   useEffect(() => {
@@ -578,6 +630,13 @@ export function SettingsPage() {
   }
 
   const editAccount = accounts.find((a) => a.id === editAccountId)
+  const accountNames = accounts.map((account) => account.name || account.email)
+  const signatureAccountOptions = Array.from(
+    new Set(['全部账号', signatureDraft.account, ...accountNames].filter(Boolean)),
+  )
+  const templateScopeOptions = Array.from(
+    new Set(['全部账号', templateDraft.scope, ...accountNames].filter(Boolean)),
+  )
 
   return (
     <div className="flex h-full min-h-0">
@@ -1139,18 +1198,15 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">签名管理（{signatures.length}）</CardTitle>
                       <CardDescription className="text-xs">
-                        {isMockEnabled
-                          ? '签名内容支持富文本与图片；在写信页可按发件账号选择默认签名。'
-                          : '签名持久化与写信页签名选择尚未接入；当前版本不保存签名编辑。'}
+                        签名内容支持纯文本；在写信页可按发件账号选择签名，保存草稿或发信时追加。
                       </CardDescription>
                       <CardAction>
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={!isMockEnabled}
-                          title={isMockEnabled ? undefined : '签名持久化尚未接入'}
                           onClick={() => {
-                            setSignatureDraft({ name: '', account: '工作邮箱', scene: '新邮件 / 回复', content: '' })
+                            setSignatureEditingId(null)
+                            setSignatureDraft({ name: '', account: '全部账号', scene: '新邮件 / 回复', content: '' })
                             setSignatureOpen(true)
                           }}
                         >
@@ -1182,9 +1238,8 @@ export function SettingsPage() {
                             <Button
                               variant="ghost"
                               size="xs"
-                              disabled={!isMockEnabled}
-                              title={isMockEnabled ? undefined : '签名持久化尚未接入'}
                               onClick={() => {
+                                setSignatureEditingId(sig.id)
                                 setSignatureDraft({
                                   name: sig.name,
                                   account: sig.account,
@@ -1200,11 +1255,12 @@ export function SettingsPage() {
                             <Button
                               variant="ghost"
                               size="xs"
-                              disabled={!isMockEnabled}
-                              title={isMockEnabled ? undefined : '签名持久化尚未接入'}
                               onClick={() => {
-                                setSignatures((prev) => prev.filter((s) => s.id !== sig.id))
-                                toast.success('签名已删除')
+                                void (async () => {
+                                  if (await persistSignatures(signatures.filter((s) => s.id !== sig.id))) {
+                                    toast.success('签名已删除')
+                                  }
+                                })()
                               }}
                             >
                               删除
@@ -1219,18 +1275,14 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">模板管理（{templates.length}）</CardTitle>
                       <CardDescription className="text-xs">
-                        {isMockEnabled
-                          ? '模板包含名称、分类、适用范围、主题与正文（支持变量）；写信页可搜索并插入。'
-                          : '模板持久化与写信页模板插入尚未接入；当前版本不保存模板编辑。'}
+                        模板包含名称、分类、适用范围、主题与正文；写信页可搜索并插入。
                       </CardDescription>
                       <CardAction>
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={!isMockEnabled}
-                          title={isMockEnabled ? undefined : '模板持久化尚未接入'}
                           onClick={() => {
-                            setTemplateDraft({ name: '', category: '销售', scope: '全部账号', subject: '' })
+                            setTemplateDraft({ name: '', category: '销售', scope: '全部账号', subject: '', body: '' })
                             setTemplateOpen(true)
                           }}
                         >
@@ -1258,11 +1310,12 @@ export function SettingsPage() {
                           <Button
                             variant="ghost"
                             size="xs"
-                            disabled={!isMockEnabled}
-                            title={isMockEnabled ? undefined : '模板持久化尚未接入'}
                             onClick={() => {
-                              setTemplates((prev) => prev.filter((t) => t.id !== tpl.id))
-                              toast.success('模板已删除')
+                              void (async () => {
+                                if (await persistTemplates(templates.filter((t) => t.id !== tpl.id))) {
+                                  toast.success('模板已删除')
+                                }
+                              })()
                             }}
                           >
                             删除
@@ -1969,9 +2022,9 @@ export function SettingsPage() {
       <Dialog open={signatureOpen} onOpenChange={setSignatureOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>签名</DialogTitle>
+            <DialogTitle>{signatureEditingId ? '编辑签名' : '新建签名'}</DialogTitle>
             <DialogDescription>
-              可设置名称、适用账号、默认场景与内容；内容支持富文本与图片。
+              可设置名称、适用账号、默认场景与纯文本内容；保存草稿或发信时追加所选签名。
             </DialogDescription>
           </DialogHeader>
           <FieldGroup className="gap-3">
@@ -1995,8 +2048,11 @@ export function SettingsPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem value="工作邮箱">工作邮箱</SelectItem>
-                      <SelectItem value="全部账号">全部账号</SelectItem>
+                      {signatureAccountOptions.map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
                     </SelectGroup>
                   </SelectContent>
                 </Select>
@@ -2036,16 +2092,26 @@ export function SettingsPage() {
             </Button>
             <Button
               onClick={() => {
-                if (!signatureDraft.name.trim()) {
-                  toast.error('请填写签名名称')
-                  return
-                }
-                setSignatures((prev) => [
-                  ...prev,
-                  { id: `sg-${Date.now()}`, ...signatureDraft },
-                ])
-                setSignatureOpen(false)
-                toast.success('签名已保存')
+                void (async () => {
+                  if (!signatureDraft.name.trim()) {
+                    toast.error('请填写签名名称')
+                    return
+                  }
+                  const record: MailSignature = {
+                    id: signatureEditingId ?? `sg-${Date.now()}`,
+                    name: signatureDraft.name.trim(),
+                    account: signatureDraft.account,
+                    scene: signatureDraft.scene,
+                    content: signatureDraft.content,
+                  }
+                  const next = signatureEditingId
+                    ? signatures.map((item) => (item.id === signatureEditingId ? record : item))
+                    : [...signatures, record]
+                  if (await persistSignatures(next)) {
+                    setSignatureOpen(false)
+                    toast.success('签名已保存')
+                  }
+                })()
               }}
             >
               保存签名
@@ -2058,7 +2124,7 @@ export function SettingsPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>新建模板</DialogTitle>
-            <DialogDescription>模板包含名称、分类、适用范围与主题；正文可在写信页插入。</DialogDescription>
+            <DialogDescription>模板包含名称、分类、适用范围、主题与正文；在写信页可搜索并插入。</DialogDescription>
           </DialogHeader>
           <FieldGroup className="gap-3">
             <Field>
@@ -2099,8 +2165,11 @@ export function SettingsPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem value="全部账号">全部账号</SelectItem>
-                      <SelectItem value="工作邮箱">工作邮箱</SelectItem>
+                      {templateScopeOptions.map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
                     </SelectGroup>
                   </SelectContent>
                 </Select>
@@ -2114,6 +2183,15 @@ export function SettingsPage() {
                 onChange={(e) => setTemplateDraft((p) => ({ ...p, subject: e.target.value }))}
               />
             </Field>
+            <Field>
+              <FieldLabel htmlFor="tpl-body">正文</FieldLabel>
+              <Textarea
+                id="tpl-body"
+                value={templateDraft.body}
+                onChange={(e) => setTemplateDraft((p) => ({ ...p, body: e.target.value }))}
+                rows={5}
+              />
+            </Field>
           </FieldGroup>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTemplateOpen(false)}>
@@ -2121,16 +2199,21 @@ export function SettingsPage() {
             </Button>
             <Button
               onClick={() => {
-                if (!templateDraft.name.trim()) {
-                  toast.error('请填写模板名称')
-                  return
-                }
-                setTemplates((prev) => [
-                  ...prev,
-                  { id: `tpl-${Date.now()}`, ...templateDraft },
-                ])
-                setTemplateOpen(false)
-                toast.success('模板已保存')
+                void (async () => {
+                  if (!templateDraft.name.trim()) {
+                    toast.error('请填写模板名称')
+                    return
+                  }
+                  const record: MailTemplate = {
+                    id: `tpl-${Date.now()}`,
+                    ...templateDraft,
+                    name: templateDraft.name.trim(),
+                  }
+                  if (await persistTemplates([...templates, record])) {
+                    setTemplateOpen(false)
+                    toast.success('模板已保存')
+                  }
+                })()
               }}
             >
               保存模板

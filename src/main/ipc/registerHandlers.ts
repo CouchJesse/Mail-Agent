@@ -92,6 +92,7 @@ import { normalizeExternalHttpUrl } from '../externalLinks'
 import { MailContextMenuService } from '../services/mail/MailContextMenuService'
 import { AccountManagementError, AccountManagementService } from '../services/accounts/AccountManagementService'
 import type { UpdateCheckResult, UpdateDownloadRequest, UpdateDownloadResult } from '../../shared/updateContracts'
+import { normalizeSignatures, SIGNATURES_SETTING_KEY } from '../../shared/composeLibrary'
 
 export interface ConnectivityTesterLike {
   testImap(creds: MailCredentials): Promise<ConnectivityResult>
@@ -417,6 +418,7 @@ const sendQueueSchema = z.object({
     to: z.array(emailSchema).min(1).max(200),
     cc: z.array(emailSchema).max(200),
     bcc: z.array(emailSchema).max(200).optional(),
+    signatureId: z.string().min(1).max(200).optional(),
     attachments: z.array(attachmentInputSchema).max(50).optional(),
   }),
   scheduledAt: z.number().optional(),
@@ -439,6 +441,7 @@ const draftSaveSchema = z.object({
     to: z.array(emailSchema).max(200).optional(),
     cc: z.array(emailSchema).max(200).optional(),
     bcc: z.array(emailSchema).max(200).optional(),
+    signatureId: z.string().min(1).max(200).optional(),
     attachments: z.array(attachmentInputSchema).max(50).optional(),
   }),
 })
@@ -484,6 +487,7 @@ function toDraftDto(row: DraftRow): DraftDto {
     bcc: asList(payload.bcc),
     bodyText: typeof payload.bodyText === 'string' ? payload.bodyText : '',
     bodyHtml: typeof payload.bodyHtml === 'string' ? payload.bodyHtml : null,
+    signatureId: typeof payload.signatureId === 'string' ? payload.signatureId : null,
     attachments,
     updatedAt: row.updated_at,
   }
@@ -1770,8 +1774,8 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     recountFolderCounts([folder.id])
   }
 
-  // 发送/追加服务器副本前解析附件暂存文件；解析结果只保存在当前进程内存，不写回 draft_json。
-  const resolveOutboxDraftAttachments = async (outboxRow: OutboxRow): Promise<OutboxDraft> => {
+  // 发送/追加服务器副本前解析附件与所选签名；结果只保存在当前进程内存，不写回 draft_json。
+  const resolveOutboxDraftForDelivery = async (outboxRow: OutboxRow): Promise<OutboxDraft> => {
     const draft = parseOutboxDraft(outboxRow)
     if (draft.attachments && draft.attachments.length > 0) {
       let totalBytes = 0
@@ -1797,6 +1801,31 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       }
       draft.attachments = resolvedAttachments
     }
+    const signatureId = draft.signatureId?.trim()
+    if (signatureId) {
+      const setting = db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(SIGNATURES_SETTING_KEY) as
+        | { value_json: string }
+        | undefined
+      if (setting) {
+        try {
+          const signature = normalizeSignatures(JSON.parse(setting.value_json)).find((item) => item.id === signatureId)
+          const content = signature?.content.trim() ?? ''
+          if (content) {
+            const signatureHtml = content
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/\n/g, '<br/>')
+            draft.bodyHtml = `${draft.bodyHtml ?? ''}<div class="mailagent-signature" style="margin-top:16px">${signatureHtml}</div>`
+            draft.bodyText = draft.bodyText.trim()
+              ? `${draft.bodyText}\n\n-- \n${content}`
+              : `-- \n${content}`
+          }
+        } catch {
+          // 签名数据损坏时保持无签名发送，不阻断已经明确触发的发信。
+        }
+      }
+    }
     return draft
   }
 
@@ -1820,7 +1849,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         from: account.email,
         ...(deps.createSmtpTransport ? { createTransport: (cfg: SmtpSenderConfig) => deps.createSmtpTransport!(cfg) } : {}),
       })
-      const draft = await resolveOutboxDraftAttachments(outboxRow)
+      const draft = await resolveOutboxDraftForDelivery(outboxRow)
       const info = await sender.send(draft)
       return { messageId: info.messageId }
     },
@@ -1830,7 +1859,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const saved = db.prepare('SELECT smtp_message_id FROM outbox WHERE id = ?').get(outboxRow.id) as
         | { smtp_message_id: string | null }
         | undefined
-      const draft = await resolveOutboxDraftAttachments(outboxRow)
+      const draft = await resolveOutboxDraftForDelivery(outboxRow)
       const sentAt = now()
       let remoteSentPath: string | null = null
       let remoteError: unknown = null
@@ -2089,6 +2118,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         to: parsed.data.draft.to ?? [],
         cc: parsed.data.draft.cc ?? [],
         bcc: parsed.data.draft.bcc ?? [],
+        signatureId: parsed.data.draft.signatureId ?? null,
         attachments: draftAttachments,
       })
       let id = parsed.data.id
@@ -3058,6 +3088,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         to: input.draft.to,
         cc: input.draft.cc,
         bcc: input.draft.bcc,
+        ...(input.draft.signatureId ? { signatureId: input.draft.signatureId } : {}),
       }
       if (input.draft.attachments && input.draft.attachments.length > 0) {
         let totalBytes = 0

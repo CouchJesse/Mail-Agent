@@ -91,6 +91,7 @@ export interface ComposeDraft {
   subject: string
   bodyHtml: string
   bodyText: string
+  signatureId?: string
   attachments: Array<{ id: string; name: string; sizeBytes?: number; stagedId?: string }>
   scheduled: boolean
   sendAt?: string | null
@@ -120,6 +121,7 @@ export function composeClientToken(baseToken: string, draft: ComposeDraft): stri
     draft.cc.join(','),
     draft.bcc.join(','),
     draft.bodyText,
+    draft.signatureId ?? '',
     draft.attachments
       .map((attachment) => `${attachment.name}:${attachment.stagedId ?? attachment.id}:${attachment.sizeBytes ?? 0}`)
       .join(','),
@@ -142,6 +144,7 @@ export function buildOutboxRequest(draft: ComposeDraft, baseToken?: string): Sen
       to: draft.to,
       cc: draft.cc,
       bcc: draft.bcc,
+      ...(draft.signatureId ? { signatureId: draft.signatureId } : {}),
       attachments: draft.attachments.map((attachment) => ({
         filename: attachment.name,
         size: attachment.sizeBytes,

@@ -89,8 +89,17 @@ import { invoke } from '@/lib/ipc'
 import { notifyOutboxChanged, OutboxDialog } from '@/components/mail/OutboxDialog'
 import { contacts as mockContacts, type Attachment } from '@/lib/mock-data'
 import { composeMockDefaults, composeTemplates } from '@/lib/composeMock'
+import { prototypeMock } from '@/lib/prototypeMock'
 import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
+import {
+  normalizeSignatures,
+  normalizeTemplates,
+  SIGNATURES_SETTING_KEY,
+  TEMPLATES_SETTING_KEY,
+  type MailSignature,
+  type MailTemplate,
+} from '../../shared/composeLibrary'
 
 type Recipient = { name: string; email: string }
 
@@ -303,12 +312,24 @@ function LivePolishDialog({
 function TemplateDialog({
   open,
   onOpenChange,
+  templates,
+  onApply,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  templates: MailTemplate[]
+  onApply: (template: MailTemplate) => void
 }) {
+  const navigate = useNavigate()
   const [query, setQuery] = useState('')
-  const filtered = composeTemplates.filter((t) => t.name.includes(query) || t.category.includes(query))
+  const keyword = query.trim().toLowerCase()
+  const filtered = templates.filter(
+    (t) =>
+      !keyword ||
+      t.name.toLowerCase().includes(keyword) ||
+      t.category.toLowerCase().includes(keyword) ||
+      t.subject.toLowerCase().includes(keyword),
+  )
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
@@ -336,7 +357,7 @@ function TemplateDialog({
               className="flex flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors hover:bg-muted/60"
               onClick={() => {
                 onOpenChange(false)
-                toast.success(`已插入模板「${t.name}」`)
+                onApply(t)
               }}
             >
               <div className="flex items-center gap-2">
@@ -347,16 +368,24 @@ function TemplateDialog({
                 <span className="ml-auto text-[11px] text-muted-foreground">{t.scope}</span>
               </div>
               <span className="text-xs text-muted-foreground">
-                {t.subject} · {t.preview}
+                {t.subject || '（无主题）'} · {t.body ? t.body.slice(0, 60) : '（无正文）'}
               </span>
             </button>
           ))}
           {filtered.length === 0 && (
-            <p className="py-4 text-center text-xs text-muted-foreground">未找到匹配的模板</p>
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              {templates.length === 0 ? '还没有模板，可在“设置 → 写信”中创建。' : '未找到匹配的模板'}
+            </p>
           )}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => toast.info('已打开模板管理（设置 → 写信）')}>
+          <Button
+            variant="outline"
+            onClick={() => {
+              onOpenChange(false)
+              navigate('/settings/compose')
+            }}
+          >
             管理模板
           </Button>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
@@ -471,6 +500,7 @@ interface MailDraft {
   bcc: string[]
   bodyText: string
   bodyHtml: string | null
+  signatureId: string | null
   attachments: Array<{ id: string; name: string; sizeBytes: number }>
   updatedAt: number
 }
@@ -567,7 +597,10 @@ export function ComposePage() {
     isMockSource ? mock.attachments.map((item) => ({ ...item })) : []
   )
   const [pickingAttachments, setPickingAttachments] = useState(false)
-  const [signature, setSignature] = useState('default')
+  const [signature, setSignature] = useState('')
+  const [mailSignatures, setMailSignatures] = useState<MailSignature[]>([])
+  const [mailTemplates, setMailTemplates] = useState<MailTemplate[]>([])
+  const signatureTouchedRef = useRef(false)
   const [scheduled, setScheduled] = useState(false)
   const [sendAt, setSendAt] = useState(defaultSendAt)
   const [sending, setSending] = useState(false)
@@ -601,6 +634,58 @@ export function ComposePage() {
   const [originalError, setOriginalError] = useState<string | null>(null)
   const [originalReady, setOriginalReady] = useState(!needsOriginal)
   const [originalReloadToken, setOriginalReloadToken] = useState(0)
+
+  useEffect(() => {
+    if (isMockSource) {
+      setMailSignatures(prototypeMock.settingsSignatures.map((item) => ({ ...item })))
+      setMailTemplates(
+        composeTemplates.map((item) => ({
+          id: item.id,
+          name: item.name,
+          category: item.category,
+          scope: item.scope,
+          subject: item.subject,
+          body: item.preview,
+        })),
+      )
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const [signatureResult, templateResult] = await Promise.all([
+          invoke('settings:get', { key: SIGNATURES_SETTING_KEY }),
+          invoke('settings:get', { key: TEMPLATES_SETTING_KEY }),
+        ])
+        if (cancelled) return
+        if (signatureResult.ok) setMailSignatures(normalizeSignatures(signatureResult.value))
+        if (templateResult.ok) setMailTemplates(normalizeTemplates(templateResult.value))
+      } catch {
+        // 签名/模板读取失败时保持无签名、无模板，不阻断写信
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [isMockSource])
+
+  useEffect(() => {
+    if (signatureTouchedRef.current || mailSignatures.length === 0) return
+    const account = accounts.find((item) => item.id === effectiveAccountId)
+    const exact = account
+      ? mailSignatures.find((item) => item.account === account.name || item.account === account.email)
+      : undefined
+    const fallback = mailSignatures.find((item) => item.account === '全部账号') ?? mailSignatures[0]
+    setSignature((exact ?? fallback)?.id ?? '')
+  }, [mailSignatures, accounts, effectiveAccountId])
+
+  const visibleTemplates = useMemo(() => {
+    const account = accounts.find((item) => item.id === effectiveAccountId)
+    const names = new Set<string>(['全部账号'])
+    if (account?.name) names.add(account.name)
+    if (account?.email) names.add(account.email)
+    return mailTemplates.filter((template) => !template.scope || names.has(template.scope))
+  }, [mailTemplates, accounts, effectiveAccountId])
 
   const title = useMemo(() => {
     if (mode === 'reply' || mode === 'reply-all') return mock.replyTitle || '回复'
@@ -674,6 +759,7 @@ export function ComposePage() {
           to: to.map((recipient) => recipient.email),
           cc: cc.map((recipient) => recipient.email),
           bcc: bcc.map((recipient) => recipient.email),
+          signatureId: signature || undefined,
           attachments: attachments.map((attachment) => ({
             filename: attachment.name,
             size: attachment.sizeBytes,
@@ -722,6 +808,8 @@ export function ComposePage() {
     setTo(draft.to.map((email) => ({ name: email.split('@')[0], email })))
     setCc(draft.cc.map((email) => ({ name: email.split('@')[0], email })))
     setBcc(draft.bcc.map((email) => ({ name: email.split('@')[0], email })))
+    signatureTouchedRef.current = true
+    setSignature(draft.signatureId ?? '')
     setAttachments(mapDraftAttachments(draft.attachments))
     if (draft.bodyHtml) editor?.commands.setContent(draft.bodyHtml)
     setDraftsOpen(false)
@@ -761,6 +849,8 @@ export function ComposePage() {
         setTo(hit.to.map((email) => ({ name: email.split('@')[0], email })))
         setCc(hit.cc.map((email) => ({ name: email.split('@')[0], email })))
         setBcc(hit.bcc.map((email) => ({ name: email.split('@')[0], email })))
+        signatureTouchedRef.current = true
+        setSignature(hit.signatureId ?? '')
         setAttachments(mapDraftAttachments(hit.attachments))
         if (hit.bodyHtml) editor.commands.setContent(hit.bodyHtml)
         toast.success(`已恢复草稿 ${formatClock(hit.updatedAt)}`)
@@ -831,6 +921,7 @@ export function ComposePage() {
   }, [editor, needsOriginal, originalReady])
 
   const attachmentCheck = validateAttachments(attachments)
+  const selectedSignature = mailSignatures.find((item) => item.id === signature) ?? null
   const scheduleCheck = scheduled ? validateSendAt(sendAt) : { ok: true }
   const validation = canSendCompose({
     to: to.map((recipient) => recipient.email),
@@ -839,6 +930,14 @@ export function ComposePage() {
     sendAt,
     sending,
   })
+
+  function applyTemplate(template: MailTemplate) {
+    if (!editor) return
+    if (!subject.trim() && template.subject.trim()) setSubject(template.subject)
+    const body = template.body.trim()
+    if (body) editor.chain().focus().insertContent(plainTextToHtml(body)).run()
+    toast.success(`已插入模板「${template.name}」`)
+  }
 
   function exec(command: string, label?: string) {
     if (!editor) return
@@ -1081,6 +1180,7 @@ export function ComposePage() {
       subject,
       bodyHtml: html,
       bodyText: htmlToPlainText(html),
+      signatureId: signature || undefined,
       attachments: attachments.map((attachment) => ({
         id: attachment.id,
         name: attachment.name,
@@ -1626,18 +1726,35 @@ export function ComposePage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground">签名</span>
-            <Select value={signature} onValueChange={setSignature}>
+            <Select
+              value={signature || '__none__'}
+              onValueChange={(value) => {
+                signatureTouchedRef.current = true
+                setSignature(value === '__none__' ? '' : value)
+              }}
+            >
               <SelectTrigger size="sm" className="w-36">
-                <SelectValue />
+                <SelectValue placeholder="选择签名" />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="default">默认签名</SelectItem>
-                  <SelectItem value="brief">简洁签名</SelectItem>
-                  <SelectItem value="none">无签名</SelectItem>
+                  {mailSignatures.map((item) => (
+                    <SelectItem key={item.id} value={item.id}>
+                      {item.name}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="__none__">无签名</SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {selectedSignature && (
+              <span
+                className="max-w-[18rem] truncate text-[11px] text-muted-foreground"
+                title={selectedSignature.content}
+              >
+                {selectedSignature.content.replace(/\n/g, ' ')}
+              </span>
+            )}
             <Separator orientation="vertical" className="mx-1 h-4" />
             <label className="flex items-center gap-1.5 text-xs">
               <Checkbox checked={scheduled} onCheckedChange={(v) => setScheduled(v === true)} />
@@ -1698,7 +1815,12 @@ export function ComposePage() {
         </div>
       </div>
 
-      <TemplateDialog open={templateOpen} onOpenChange={setTemplateOpen} />
+      <TemplateDialog
+        open={templateOpen}
+        onOpenChange={setTemplateOpen}
+        templates={visibleTemplates}
+        onApply={applyTemplate}
+      />
       <OutboxDialog open={outboxOpen} onOpenChange={setOutboxOpen} />
       <ContactPickerDialog
         open={contactOpen}

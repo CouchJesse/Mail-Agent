@@ -137,6 +137,12 @@ describe('compose outbox payload and failure retry', () => {
     expect(scheduled.scheduledAt).toBe(new Date('2026-12-23T09:00').getTime())
   })
 
+  it('carries the selected signature id into the send payload', () => {
+    const payload = buildOutboxRequest({ ...draft, signatureId: 'sig-1' })
+    expect(payload.draft.signatureId).toBe('sig-1')
+    expect(buildOutboxRequest(draft).draft.signatureId).toBeUndefined()
+  })
+
   it('keeps the draft content when sending fails so retry is possible', () => {
     const failed = preserveDraftOnFailure(draft, 'SMTP 550 收件人被拒收')
     expect(failed.retryable).toBe(true)

@@ -16,6 +16,7 @@ export interface OutboxDraft {
   to: string[]
   cc: string[]
   bcc?: string[]
+  signatureId?: string
   attachments?: Array<{
     filename: string
     size?: number
