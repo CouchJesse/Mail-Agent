@@ -557,4 +557,25 @@ describe('AgentRuntime 出站脱敏安全', () => {
     expect(toolMessage?.content).toContain('【手机号_1】')
     expect(events.find((event) => event.type === 'done')).toBeTruthy()
   })
+
+  it('同一会话运行中再次启动会被拒绝，且不会写入第二条用户消息', async () => {
+    let releaseResponse: () => void = () => undefined
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve
+    })
+    queue.push((_body, res) => {
+      void responseGate.then(() => replyText(res, '第一次回复完成'))
+    })
+    const first = runtime.start({ text: '第一次发送', scope })
+    expect(() =>
+      runtime.start({ sessionId: first.sessionId, text: '第二次发送', scope }),
+    ).toThrow(/仍在处理/)
+    releaseResponse()
+    await runtime.waitForIdle(first.sessionId)
+    const rows = db
+      .prepare('SELECT content_text FROM agent_messages WHERE session_id = ?')
+      .all(first.sessionId) as Array<{ content_text: string }>
+    expect(rows.map((row) => row.content_text)).toContain('第一次发送')
+    expect(rows.map((row) => row.content_text)).not.toContain('第二次发送')
+  })
 })

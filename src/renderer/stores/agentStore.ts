@@ -66,7 +66,7 @@ export interface AgentStoreState {
   ) => Promise<AgentSessionDto | null>
   updateActiveSession: (patch: { title?: string; scope?: AgentScope; pinned?: boolean }) => Promise<boolean>
   deleteSession: (sessionId: string) => Promise<boolean>
-  clearSessions: () => Promise<number>
+  clearSessions: () => Promise<number | null>
   setInputDraft: (draft: string) => void
   setDraftScope: (scope: AgentScope) => void
   setCitedMessageIds: (ids: string[]) => void
@@ -296,21 +296,32 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   },
 
   clearSessions: async () => {
-    const res = await invoke('agent:sessions:clear', {})
-    if (!res.ok) return 0
-    set({
-      sessions: [],
-      activeSessionId: null,
-      activeSession: null,
-      messages: [],
-      actions: [],
-      insights: [],
-      stream: initialAgentStreamState(),
-      error: null,
-      sending: false,
-      completedUnreadSessionIds: [],
-    })
-    return res.cleared
+    try {
+      const res = await invoke('agent:sessions:clear', {})
+      if (!res.ok) {
+        set({ error: res.message ?? '清空会话失败', sending: false })
+        return null
+      }
+      set({
+        sessions: [],
+        activeSessionId: null,
+        activeSession: null,
+        messages: [],
+        actions: [],
+        insights: [],
+        stream: initialAgentStreamState(),
+        error: null,
+        sending: false,
+        completedUnreadSessionIds: [],
+      })
+      return res.cleared
+    } catch (error) {
+      set({
+        error: error instanceof Error ? error.message : '清空会话失败',
+        sending: false,
+      })
+      return null
+    }
   },
 
   setInputDraft: (inputDraft) => set({ inputDraft }),
@@ -365,7 +376,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   send: async (text, thinking) => {
     const trimmed = text.trim()
-    if (!trimmed || get().noAi) return false
+    if (!trimmed || get().noAi || get().sending) return false
     set((state) => ({
       sending: true,
       error: null,

@@ -239,6 +239,9 @@ export class AgentRuntime {
   }
 
   start(input: AgentSendInput): AgentSendResponse {
+    if (input.sessionId && this.running.has(input.sessionId)) {
+      throw new AgentRuntimeError('INVALID_STATE', '当前会话仍在处理，请等待完成或停止后再发送')
+    }
     const context = this.prepareTurn(input)
     const promise = this.runTurn(context).finally(() => {
       if (this.running.get(context.session.id) === promise) this.running.delete(context.session.id)

@@ -625,6 +625,10 @@ export function AgentPageLive() {
   async function handleClearAll(): Promise<void> {
     if (!window.confirm('清空全部 Agent 会话记录？此操作不会删除或修改任何邮件。')) return
     const count = await store.clearSessions()
+    if (count === null) {
+      toast.error(useAgentStore.getState().error ?? '清空会话失败')
+      return
+    }
     toast.success(`已清空 ${count} 个会话记录`)
   }
 
