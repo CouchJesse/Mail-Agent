@@ -81,7 +81,7 @@ describe('联系人自动收集', () => {
     expect(settings).toContain('restoreDefaultUiAndNotificationSettings()')
     expect(settings).not.toContain('已打开开源许可清单')
     expect(settings).not.toContain('第三方组件许可见 THIRD_PARTY_NOTICES')
-    expect(settings).toContain('默认日历与提醒时间尚未接入')
+    expect(settings).toContain('CalDAV / CardDAV 同步与冲突策略尚未接入')
     expect(handlers).toContain('contactsService.autoCollectFromMessageIds(messageIds)')
     expect(handlers).toContain('contactsService.autoCollectFromAddresses(')
   })

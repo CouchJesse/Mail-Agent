@@ -79,12 +79,21 @@ import { RulesManager } from '@/components/rules/RulesManager'
 import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { platformLabel, useDesktopInfo } from '@/lib/desktop'
+import { REMINDER_OPTIONS } from '@/lib/calendarView'
 import { isMockEnabled } from '@/lib/env'
 import { prototypeMock } from '@/lib/prototypeMock'
 import { hasDesktopBridge, invoke } from '@/lib/ipc'
 import { cn } from '@/lib/utils'
 import type { AiSettingsDto } from '../../shared/aiContracts'
 import { isAiPrivacyAccepted } from '../../shared/aiPrivacy'
+import {
+  CALENDAR_DEFAULT_ID_SETTING_KEY,
+  CALENDAR_DEFAULT_REMINDER_SETTING_KEY,
+  parseReminderSelectValue,
+  reminderSelectValue,
+  resolveDefaultCalendarId,
+} from '../../shared/calendarSettings'
+import type { CalendarDto } from '../../shared/p6Contracts'
 import type { UpdateCheckResult, UpdateDownloadResult } from '../../shared/updateContracts'
 import {
   COMPOSE_PREFERENCES_SETTING_KEY,
@@ -278,6 +287,9 @@ export function SettingsPage() {
   const [collect90, setCollect90] = useState(false)
   const [ignoreNoreply, setIgnoreNoreply] = useState(true)
   const [contactScanning, setContactScanning] = useState(false)
+  const [calendarOptions, setCalendarOptions] = useState<CalendarDto[]>([])
+  const [defaultCalendarId, setDefaultCalendarId] = useState('')
+  const [defaultReminderValue, setDefaultReminderValue] = useState('none')
 
   // 隐私
   const [redaction, setRedaction] = useState(true)
@@ -324,6 +336,28 @@ export function SettingsPage() {
         // 保留默认值
       }
     })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isMockEnabled || !hasDesktopBridge()) return
+    let cancelled = false
+    void Promise.all([
+      invoke('calendar:list', {}),
+      invoke('settings:get', { key: CALENDAR_DEFAULT_ID_SETTING_KEY }),
+      invoke('settings:get', { key: CALENDAR_DEFAULT_REMINDER_SETTING_KEY }),
+    ])
+      .then(([calendarResult, idResult, reminderResult]) => {
+        if (cancelled) return
+        if (calendarResult.ok) setCalendarOptions(calendarResult.calendars)
+        if (idResult.ok && typeof idResult.value === 'string') setDefaultCalendarId(idResult.value)
+        if (reminderResult.ok) setDefaultReminderValue(reminderSelectValue(reminderResult.value))
+      })
+      .catch(() => {
+        // 日历列表或默认值读取失败时保留当前空状态
+      })
     return () => {
       cancelled = true
     }
@@ -515,6 +549,20 @@ export function SettingsPage() {
     setDndStart('22:00')
     setDndEnd('08:00')
     toast.success('已恢复默认界面与通知设置；账号、邮件与 AI 配置保留')
+  }
+
+  async function updateDefaultCalendar(value: string): Promise<void> {
+    const previous = defaultCalendarId
+    setDefaultCalendarId(value)
+    if (await saveSetting(CALENDAR_DEFAULT_ID_SETTING_KEY, value)) return
+    setDefaultCalendarId(previous)
+  }
+
+  async function updateDefaultReminder(value: string): Promise<void> {
+    const previous = defaultReminderValue
+    setDefaultReminderValue(value)
+    if (await saveSetting(CALENDAR_DEFAULT_REMINDER_SETTING_KEY, parseReminderSelectValue(value))) return
+    setDefaultReminderValue(previous)
   }
 
   useEffect(() => {
@@ -1558,7 +1606,7 @@ export function SettingsPage() {
                         日历与 CardDAV
                       </CardTitle>
                       <CardDescription className="text-xs">
-                        CalDAV / CardDAV 同步、冲突策略、默认日历与提醒时间尚未接入；以下选项已禁用，不会显示保存成功。
+                        CalDAV / CardDAV 同步与冲突策略尚未接入；默认日历与提醒时间用于新建日程，编辑已有日程保持原值。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-4">
@@ -1582,35 +1630,46 @@ export function SettingsPage() {
                           </Field>
                           <Field>
                             <FieldLabel>默认日历</FieldLabel>
-                            <Select defaultValue="mine" disabled>
+                            <Select
+                              value={resolveDefaultCalendarId(defaultCalendarId, calendarOptions)}
+                              onValueChange={(value) => void updateDefaultCalendar(value)}
+                              disabled={calendarOptions.length === 0 || isMockEnabled}
+                            >
                               <SelectTrigger className="w-full">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectGroup>
-                                  <SelectItem value="mine">我的日历</SelectItem>
-                                  <SelectItem value="work">工作</SelectItem>
+                                  {calendarOptions.map((calendar) => (
+                                    <SelectItem key={calendar.id} value={calendar.id}>
+                                      {calendar.name}
+                                    </SelectItem>
+                                  ))}
                                 </SelectGroup>
                               </SelectContent>
                             </Select>
+                            <FieldDescription>保存后，新建日程默认归入该日历。</FieldDescription>
                           </Field>
                           <Field>
                             <FieldLabel>默认提醒时间</FieldLabel>
-                            <Select defaultValue="15" disabled>
+                            <Select
+                              value={defaultReminderValue}
+                              onValueChange={(value) => void updateDefaultReminder(value)}
+                            >
                               <SelectTrigger className="w-full">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectGroup>
-                                  <SelectItem value="0">不提醒</SelectItem>
-                                  <SelectItem value="5">提前 5 分钟</SelectItem>
-                                  <SelectItem value="15">提前 15 分钟</SelectItem>
-                                  <SelectItem value="30">提前 30 分钟</SelectItem>
-                                  <SelectItem value="60">提前 1 小时</SelectItem>
-                                  <SelectItem value="1440">提前 1 天</SelectItem>
+                                  {REMINDER_OPTIONS.map((option) => (
+                                    <SelectItem key={option.value} value={option.value}>
+                                      {option.label}
+                                    </SelectItem>
+                                  ))}
                                 </SelectGroup>
                               </SelectContent>
                             </Select>
+                            <FieldDescription>仅影响新建日程，编辑已有日程时保留原提醒设置。</FieldDescription>
                           </Field>
                         </div>
                         <div className="flex flex-col gap-2 rounded-lg border p-3">

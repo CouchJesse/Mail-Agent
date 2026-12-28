@@ -62,6 +62,13 @@ import type {
   CalendarOccurrence,
   IcsParseResult,
 } from '../../../shared/p6Contracts'
+import {
+  CALENDAR_DEFAULT_ID_SETTING_KEY,
+  CALENDAR_DEFAULT_REMINDER_SETTING_KEY,
+  normalizeDefaultReminderMinutes,
+  reminderSelectValue,
+  resolveDefaultCalendarId,
+} from '../../../shared/calendarSettings'
 import type { TodoItemDto } from '../../../shared/ipcContracts'
 
 function defaultEventStart(dayTimestamp?: number): number {
@@ -75,6 +82,8 @@ function EventFormDialogLive({
   editing,
   presetStart,
   calendars,
+  preferredCalendarId,
+  preferredReminderMinutes,
   occurrences,
   onSaved,
 }: {
@@ -83,12 +92,15 @@ function EventFormDialogLive({
   editing: CalendarOccurrence | null
   presetStart: number
   calendars: CalendarDto[]
+  preferredCalendarId: string
+  preferredReminderMinutes: number | null
   occurrences: CalendarOccurrence[]
   onSaved: () => void
 }) {
-  const defaultCalendarId = calendars.find((calendar) => calendar.isDefault)?.id ?? calendars[0]?.id ?? ''
   const [title, setTitle] = useState(editing?.title ?? '')
-  const [calendarId, setCalendarId] = useState(editing?.calendarId ?? defaultCalendarId)
+  const [calendarId, setCalendarId] = useState(
+    editing?.calendarId ?? resolveDefaultCalendarId(preferredCalendarId, calendars),
+  )
   const [start, setStart] = useState(formatDateTimeLocal(editing?.startAt ?? presetStart))
   const [end, setEnd] = useState(formatDateTimeLocal(editing?.endAt ?? presetStart + 3_600_000))
   const [allDay, setAllDay] = useState(editing?.allDay ?? false)
@@ -96,7 +108,7 @@ function EventFormDialogLive({
   const [attendees, setAttendees] = useState(editing?.attendees.join('、') ?? '')
   const [description, setDescription] = useState(editing?.description ?? '')
   const [reminderValue, setReminderValue] = useState(
-    editing?.reminderMinutes == null ? 'none' : String(editing.reminderMinutes),
+    editing ? reminderSelectValue(editing.reminderMinutes) : reminderSelectValue(preferredReminderMinutes),
   )
   const existingRule = editing?.rrule ?? ''
   const knownRule = REPEAT_OPTIONS.some((option) => option.value === existingRule)
@@ -611,6 +623,8 @@ export function CalendarPageLive() {
   const [todoDue, setTodoDue] = useState('')
   const [todoPriority, setTodoPriority] = useState<'high' | 'medium' | 'low'>('medium')
   const [todoBusy, setTodoBusy] = useState(false)
+  const [preferredCalendarId, setPreferredCalendarId] = useState('')
+  const [preferredReminderMinutes, setPreferredReminderMinutes] = useState<number | null>(null)
 
   useEffect(() => {
     const dialog = params.get('dialog')
@@ -638,6 +652,27 @@ export function CalendarPageLive() {
       cancelled = true
     }
   }, [refreshTick])
+
+  useEffect(() => {
+    let cancelled = false
+    void Promise.all([
+      invoke('settings:get', { key: CALENDAR_DEFAULT_ID_SETTING_KEY }),
+      invoke('settings:get', { key: CALENDAR_DEFAULT_REMINDER_SETTING_KEY }),
+    ])
+      .then(([idResult, reminderResult]) => {
+        if (cancelled) return
+        if (idResult.ok && typeof idResult.value === 'string') setPreferredCalendarId(idResult.value)
+        if (reminderResult.ok) {
+          setPreferredReminderMinutes(normalizeDefaultReminderMinutes(reminderResult.value))
+        }
+      })
+      .catch(() => {
+        // 偏好读取失败时使用日历自身默认值与“不提醒”
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -1159,12 +1194,14 @@ export function CalendarPageLive() {
       </div>
 
       <EventFormDialogLive
-        key={`${editingOccurrence?.occurrenceKey ?? 'new'}-${presetStart}-${String(eventDialogOpen)}`}
+        key={`${editingOccurrence?.occurrenceKey ?? 'new'}-${presetStart}-${String(eventDialogOpen)}-${preferredCalendarId}-${preferredReminderMinutes ?? 'none'}`}
         open={eventDialogOpen}
         onOpenChange={handleDialogOpenChange}
         editing={editingOccurrence}
         presetStart={presetStart}
         calendars={calendars}
+        preferredCalendarId={preferredCalendarId}
+        preferredReminderMinutes={preferredReminderMinutes}
         occurrences={occurrences}
         onSaved={reload}
       />
