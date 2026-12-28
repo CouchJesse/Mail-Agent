@@ -5,6 +5,7 @@ import {
   canSendCompose,
   htmlToPlainText,
   isValidEmail,
+  normalizeComposeLink,
   preserveDraftOnFailure,
   serializeComposeBody,
   validateAttachments,
@@ -182,5 +183,15 @@ describe('compose outbox payload and failure retry', () => {
       bodyText: '你好',
       bodyHtml: '<p>你好</p>',
     })
+  })
+
+  it('仅接受 http/https/mailto 作为正文链接', () => {
+    expect(normalizeComposeLink(' https://example.com/path ')).toBe('https://example.com/path')
+    expect(normalizeComposeLink('http://example.com')).toBe('http://example.com')
+    expect(normalizeComposeLink('mailto:name@example.com')).toBe('mailto:name@example.com')
+    expect(normalizeComposeLink('javascript:alert(1)')).toBeNull()
+    expect(normalizeComposeLink('file:///C:/secret')).toBeNull()
+    expect(normalizeComposeLink('example.com')).toBeNull()
+    expect(normalizeComposeLink('')).toBeNull()
   })
 })

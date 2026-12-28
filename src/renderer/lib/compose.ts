@@ -125,6 +125,17 @@ export function serializeComposeBody(html: string, plainTextMode: boolean): { bo
   }
 }
 
+export function normalizeComposeLink(raw: string): string | null {
+  const value = raw.trim()
+  if (!/^(https?:\/\/|mailto:)/i.test(value)) return null
+  try {
+    new URL(value)
+    return value
+  } catch {
+    return null
+  }
+}
+
 // 幂等令牌：同一写信会话的重复提交（连点/请求重放）只投递一次；内容变化视为新的发送意图
 export function composeClientToken(baseToken: string, draft: ComposeDraft): string {
   const payload = [

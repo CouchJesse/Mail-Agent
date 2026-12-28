@@ -5,19 +5,14 @@ import StarterKit from '@tiptap/starter-kit'
 import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
 import {
-  AlignCenterIcon,
   AlignLeftIcon,
-  AlignRightIcon,
   BoldIcon,
   CalendarClockIcon,
   FileTextIcon,
-  ImageIcon,
   ItalicIcon,
   LinkIcon,
   ListIcon,
   ListOrderedIcon,
-  Maximize2Icon,
-  MinusIcon,
   PaperclipIcon,
   PenLineIcon,
   QuoteIcon,
@@ -44,13 +39,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import {
   InputGroup,
@@ -79,6 +67,7 @@ import {
   htmlToPlainText,
   serializeComposeBody,
   isValidEmail,
+  normalizeComposeLink,
   preserveDraftOnFailure,
   validateAttachments,
   validateSendAt,
@@ -630,6 +619,9 @@ export function ComposePage() {
   const [polishLoading, setPolishLoading] = useState(false)
   const [polishError, setPolishError] = useState<string | null>(null)
   const [polishRange, setPolishRange] = useState<{ from: number; to: number } | null>(null)
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false)
+  const [linkUrl, setLinkUrl] = useState('')
+  const [linkLabel, setLinkLabel] = useState('')
 
   // 本地草稿：真实落库（outbox.draft），可再次打开继续编辑
   const paramDraftId = params.get('draft')
@@ -748,7 +740,7 @@ export function ComposePage() {
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
+      StarterKit.configure({ link: false }),
       Link.configure({ openOnClick: false, autolink: true }),
       Placeholder.configure({ placeholder: '输入正文…' }),
     ],
@@ -1048,6 +1040,53 @@ export function ComposePage() {
     toast.success(`已插入模板「${template.name}」`)
   }
 
+  function openLinkDialog() {
+    if (!editor) return
+    setLinkUrl(String(editor.getAttributes('link').href ?? ''))
+    setLinkLabel('')
+    setLinkDialogOpen(true)
+  }
+
+  function applyLink() {
+    if (!editor) return
+    const href = normalizeComposeLink(linkUrl)
+    if (!href) {
+      toast.error('请填写以 http://、https:// 或 mailto: 开头的有效链接')
+      return
+    }
+    if (editor.state.selection.empty) {
+      editor
+        .chain()
+        .focus()
+        .insertContent({
+          type: 'text',
+          text: linkLabel.trim() || href,
+          marks: [{ type: 'link', attrs: { href } }],
+        })
+        .run()
+    } else {
+      editor.chain().focus().extendMarkRange('link').setLink({ href }).run()
+    }
+    setLinkDialogOpen(false)
+    setLinkUrl('')
+    setLinkLabel('')
+    toast.success('链接已插入')
+  }
+
+  function closeComposeWindow() {
+    const text = editor ? htmlToPlainText(editor.getHTML()).trim() : ''
+    const hasContent = Boolean(
+      subject.trim() ||
+        to.length > 0 ||
+        attachments.length > 0 ||
+        (text && text !== '你好：'),
+    )
+    if (hasContent && !window.confirm('关闭写信窗口？请确认草稿已保存，否则未保存的修改可能丢失。')) {
+      return
+    }
+    navigate('/mail')
+  }
+
   function exec(command: string, label?: string) {
     if (!editor) return
     const chain = editor.chain().focus()
@@ -1057,6 +1096,9 @@ export function ComposePage() {
         break
       case 'italic':
         chain.toggleItalic().run()
+        break
+      case 'underline':
+        chain.toggleUnderline().run()
         break
       case 'strikeThrough':
         chain.toggleStrike().run()
@@ -1446,13 +1488,7 @@ export function ComposePage() {
             </Badge>
           </div>
           <div className="flex items-center gap-1">
-            <Button variant="ghost" size="icon-xs" aria-label="最小化" onClick={() => toast.info('已最小化到托盘（原型）')}>
-              <MinusIcon />
-            </Button>
-            <Button variant="ghost" size="icon-xs" aria-label="最大化" onClick={() => toast.info('已最大化写信窗口（原型）')}>
-              <Maximize2Icon />
-            </Button>
-            <Button variant="ghost" size="icon-xs" aria-label="关闭写信窗口" onClick={() => navigate('/mail')}>
+            <Button variant="ghost" size="icon-xs" aria-label="关闭写信窗口" onClick={closeComposeWindow}>
               <XIcon />
             </Button>
           </div>
@@ -1737,77 +1773,21 @@ export function ComposePage() {
               <StrikethroughIcon />
             </Button>
             <Separator orientation="vertical" className="mx-1 h-4" />
-            <Select defaultValue="14">
-              <SelectTrigger size="sm" className="h-7 w-[72px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {['12', '14', '16', '18', '24'].map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {s}px
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className="text-xs">
-                  文字颜色
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                <DropdownMenuGroup>
-                  {['默认', '主题色', '警示红', '成功绿'].map((c) => (
-                    <DropdownMenuItem key={c} onClick={() => toast.success(`已设置文字颜色：${c}`)}>
-                      {c}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className="text-xs">
-                  背景色
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent>
-                <DropdownMenuGroup>
-                  {['无', '浅黄', '浅蓝', '浅灰'].map((c) => (
-                    <DropdownMenuItem key={c} onClick={() => toast.success(`已设置背景色：${c}`)}>
-                      {c}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Separator orientation="vertical" className="mx-1 h-4" />
             <Button variant="ghost" size="icon-sm" aria-label="无序列表" onClick={() => exec('insertUnorderedList', '无序列表')}>
               <ListIcon />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="有序列表" onClick={() => exec('insertOrderedList', '有序列表')}>
               <ListOrderedIcon />
             </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="减少缩进" onClick={() => exec('outdent')}>
+            <Button variant="ghost" size="icon-sm" aria-label="减少列表缩进" onClick={() => exec('outdent')}>
               <AlignLeftIcon />
-            </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="居中对齐" onClick={() => exec('justifyCenter')}>
-              <AlignCenterIcon />
-            </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="右对齐" onClick={() => exec('justifyRight')}>
-              <AlignRightIcon />
             </Button>
             <Button variant="ghost" size="icon-sm" aria-label="引用" onClick={() => exec('formatBlock', '引用')}>
               <QuoteIcon />
             </Button>
             <Separator orientation="vertical" className="mx-1 h-4" />
-            <Button variant="ghost" size="icon-sm" aria-label="插入链接" onClick={() => toast.info('插入链接：请输入 http/https/mailto 地址')}>
+            <Button variant="ghost" size="icon-sm" aria-label="插入链接" onClick={openLinkDialog}>
               <LinkIcon />
-            </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="插入图片" onClick={() => toast.info('从本地选择图片，默认作为附件或勾选嵌入正文')}>
-              <ImageIcon />
             </Button>
             <Button variant="ghost" size="sm" className="text-xs" onClick={clearFormatting}>
               清除格式
@@ -2026,6 +2006,42 @@ export function ComposePage() {
           setTo((prev) => (prev.some((x) => x.email === c.email) ? prev : [...prev, c]))
         }
       />
+      <Dialog open={linkDialogOpen} onOpenChange={setLinkDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>插入链接</DialogTitle>
+            <DialogDescription>
+              选中文本时应用于选区；未选中时插入新链接。仅支持 http://、https:// 和 mailto:。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <label className="text-xs font-medium" htmlFor="compose-link-url">
+              链接地址
+            </label>
+            <Input
+              id="compose-link-url"
+              value={linkUrl}
+              onChange={(event) => setLinkUrl(event.target.value)}
+              placeholder="https://example.com 或 mailto:name@example.com"
+            />
+            <label className="text-xs font-medium" htmlFor="compose-link-label">
+              链接文字（未选中文本时使用）
+            </label>
+            <Input
+              id="compose-link-label"
+              value={linkLabel}
+              onChange={(event) => setLinkLabel(event.target.value)}
+              placeholder="留空则使用链接地址"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLinkDialogOpen(false)}>
+              取消
+            </Button>
+            <Button onClick={applyLink}>插入链接</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {isMockSource ? (
         <PolishDialog open={polishOpen} onOpenChange={setPolishOpen} />
       ) : (
