@@ -61,8 +61,8 @@ import {
 import { LabelChip } from '@/components/shared/bits'
 import type { Email } from '@/lib/mock-data'
 import {
+  buildBatchMoveTargets,
   buildSidebarLabels,
-  sortSidebarFolders,
   toggleAllChecked,
   toggleChecked,
   toggleDensity,
@@ -74,7 +74,7 @@ import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { cn } from '@/lib/utils'
 
-const MOCK_MOVE_TARGETS = [
+const MOCK_MOVE_TARGETS: Array<{ id: string; name: string; accountId?: string; accountName?: string }> = [
   { id: 'archive', name: '归档' },
   { id: 'bills', name: '账单' },
   { id: 'project', name: '项目' },
@@ -116,7 +116,7 @@ export function MailListPane({
   checkedIds: string[]
   onCheckedChange: (ids: string[]) => void
   onBatchRead: (ids: string[]) => void
-  onBatchMove: (ids: string[], folderId: string, folderName: string) => void
+  onBatchMove: (ids: string[], folderId: string, folderName: string, accountId?: string) => void
   onBatchDelete: (ids: string[]) => void
   deleting?: boolean
   onToggleStar: (email: Email) => void
@@ -157,15 +157,8 @@ export function MailListPane({
 
   const moveTargets = useMemo(() => {
     if (source === 'mock') return MOCK_MOVE_TARGETS
-    const seen = new Map<string, { id: string; name: string }>()
-    for (const account of accounts) {
-      for (const folder of sortSidebarFolders(account.folders)) {
-        if (folder.role === 'inbox' || folder.role === 'sent' || folder.role === 'drafts') continue
-        if (!seen.has(folder.name)) seen.set(folder.name, { id: folder.id, name: folder.name })
-      }
-    }
-    return Array.from(seen.values())
-  }, [accounts, source])
+    return buildBatchMoveTargets(accounts, emails, checkedIds)
+  }, [accounts, checkedIds, emails, source])
 
   const virtualizer = useVirtualizer({
     count: sorted.length,
@@ -388,9 +381,14 @@ export function MailListPane({
                   {moveTargets.map((folder) => (
                     <DropdownMenuItem
                       key={`${folder.id}-${folder.name}`}
-                      onClick={() => onBatchMove(checkedIds, folder.id, folder.name)}
+                      onClick={() => onBatchMove(checkedIds, folder.id, folder.name, folder.accountId)}
                     >
-                      {folder.name}
+                      <span className="flex w-full items-center justify-between gap-3">
+                        <span>{folder.name}</span>
+                        {folder.accountName && (
+                          <span className="text-[10px] text-muted-foreground">{folder.accountName}</span>
+                        )}
+                      </span>
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuGroup>

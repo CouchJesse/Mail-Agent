@@ -842,8 +842,26 @@ export function MailPage() {
     void runMessageBatch(ids, 'seen', { value: true }, `已标记 ${ids.length} 封为已读`)
   }
 
-  function batchMove(ids: string[], folderId: string, folderName: string) {
-    void runMessageBatch(ids, 'move', { folderId }, `已移动 ${ids.length} 封到「${folderName}」`)
+  function batchMove(ids: string[], folderId: string, folderName: string, accountId?: string) {
+    const matching = accountId
+      ? ids.filter((id) => useMailStore.getState().emails.find((email) => email.id === id)?.accountId === accountId)
+      : ids
+    if (matching.length === 0) {
+      toast.warning('当前选择中没有属于目标账号的邮件，未执行移动')
+      return
+    }
+    const account = accountId ? accounts.find((item) => item.id === accountId) : undefined
+    const label = account ? `${account.name} · ${folderName}` : folderName
+    void runMessageBatch(
+      matching,
+      'move',
+      { folderId },
+      `已移动 ${matching.length} 封到「${label}」`,
+    ).then((ok) => {
+      if (ok && matching.length < ids.length) {
+        toast.info(`其余 ${ids.length - matching.length} 封属于其他账号，未移动`)
+      }
+    })
   }
 
   function batchDelete(ids: string[]) {

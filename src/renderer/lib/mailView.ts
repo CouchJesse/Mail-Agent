@@ -211,6 +211,40 @@ export function sortSidebarFolders<T extends { id: string; role?: string }>(fold
     .map((item) => item.folder)
 }
 
+export interface BatchMoveTarget {
+  id: string
+  name: string
+  accountId: string
+  accountName: string
+}
+
+/**
+ * 批量移动目标按账号分别列出，不能按目录名跨账号去重，
+ * 否则同名目录（如多个账号都有“归档”）会选到错误账号的 folder id。
+ * 仅展示包含当前选中邮件的账号，并在子菜单中显示账号名。
+ */
+export function buildBatchMoveTargets(accounts: Account[], emails: Email[], checkedIds: string[]): BatchMoveTarget[] {
+  const checked = new Set(checkedIds)
+  const selectedAccountIds = new Set(
+    emails.filter((email) => checked.has(email.id)).map((email) => email.accountId),
+  )
+  const targets: BatchMoveTarget[] = []
+  for (const account of accounts) {
+    if (selectedAccountIds.size > 0 && !selectedAccountIds.has(account.id)) continue
+    for (const folder of sortSidebarFolders(account.folders)) {
+      const role = resolveFolderRole(folder)
+      if (role === 'inbox' || role === 'sent' || role === 'drafts') continue
+      targets.push({
+        id: folder.id,
+        name: folder.name,
+        accountId: account.id,
+        accountName: account.name,
+      })
+    }
+  }
+  return targets
+}
+
 export function shouldShowEmptyState(accounts: readonly unknown[] | null | undefined): boolean {
   return !accounts || accounts.length === 0
 }

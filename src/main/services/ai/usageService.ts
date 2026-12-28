@@ -84,8 +84,9 @@ function formatFileStamp(ms: number): string {
 }
 
 function csvEscape(value: string): string {
-  if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`
-  return value
+  const guarded = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  if (/[",\n\r]/.test(guarded)) return `"${guarded.replace(/"/g, '""')}"`
+  return guarded
 }
 
 function createEmptyTotals(): AiUsageTotals {

@@ -147,8 +147,9 @@ const AUDIT_ACTIONS: AccountAuditAction[] = ['delete', 'batch_delete', 'update',
 
 function csvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return ''
-  const text = String(value)
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  const raw = String(value)
+  const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
 function toIso(ms: number | null): string {

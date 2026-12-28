@@ -187,6 +187,12 @@ describe('AccountManagementService 数据管理', () => {
     expect(service.listAudit({ action: 'export' }).total).toBe(1)
   })
 
+  it('导出账号 CSV 时防护公式注入', () => {
+    seedAccount({ id: 'a-formula', email: 'formula@example.com', displayName: '=HYPERLINK("http://evil","x")' })
+    const result = service.exportCsv({ keyword: 'formula' })
+    expect(result.content).toContain(`"'=HYPERLINK(""http://evil"",""x"")"`)
+  })
+
   it('审计列表支持按账号与动作筛选并分页', () => {
     seedAccount({ id: 'a1' })
     seedAccount({ id: 'a2' })

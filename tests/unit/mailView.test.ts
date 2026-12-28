@@ -5,6 +5,7 @@ import {
   MAIL_LAYOUT_SETTING_KEY,
   MAIL_MIN_WINDOW_WIDTH,
   buildSearchRequest,
+  buildBatchMoveTargets,
   clampMailLayout,
   deserializeMailLayout,
   emptyMailPage,
@@ -21,7 +22,7 @@ import {
   toggleDensity,
   type MailLayout,
 } from '../../src/renderer/lib/mailView'
-import type { Email } from '../../src/renderer/lib/mock-data'
+import type { Account, Email } from '../../src/renderer/lib/mock-data'
 
 function sumPercent(layout: MailLayout): number {
   return layout.sidebar + layout.list + layout.reading
@@ -100,6 +101,46 @@ describe('mail layout constraints', () => {
 
   it('uses a stable settings key for persisted layout', () => {
     expect(MAIL_LAYOUT_SETTING_KEY).toBe('ui.mailLayout')
+  })
+})
+
+describe('batch move targets', () => {
+  const makeAccount = (id: string, name: string): Account => ({
+    id,
+    name,
+    email: `${id}@example.com`,
+    color: 'bg-chart-1',
+    status: 'online',
+    protocol: 'IMAP/SMTP',
+    unread: 0,
+    folders: [
+      { id: `${id}-inbox`, name: '收件箱', role: 'inbox' },
+      { id: `${id}-archive`, name: '归档', role: 'archive' },
+      { id: `${id}-bills`, name: '账单', role: 'custom' },
+    ],
+  })
+
+  it('keeps same-named folders from different accounts separate and filters to selected accounts', () => {
+    const accounts = [makeAccount('a1', '账号甲'), makeAccount('a2', '账号乙')]
+    const emails = [
+      { id: 'm1', accountId: 'a1' } as Email,
+      { id: 'm2', accountId: 'a2' } as Email,
+    ]
+    const both = buildBatchMoveTargets(accounts, emails, ['m1', 'm2'])
+    expect(both.map((target) => `${target.accountId}:${target.id}`)).toEqual([
+      'a1:a1-archive',
+      'a1:a1-bills',
+      'a2:a2-archive',
+      'a2:a2-bills',
+    ])
+    const onlyFirst = buildBatchMoveTargets(accounts, emails, ['m1'])
+    expect(onlyFirst.map((target) => target.accountId)).toEqual(['a1', 'a1'])
+    expect(onlyFirst[0]).toMatchObject({
+      id: 'a1-archive',
+      name: '归档',
+      accountId: 'a1',
+      accountName: '账号甲',
+    })
   })
 })
 

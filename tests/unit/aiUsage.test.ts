@@ -387,6 +387,30 @@ describe('UsageService 与网关挂钩', () => {
     expect(exported.csv).not.toContain('sk-test-key-1234')
   })
 
+  it('exportUsageCsv 对公式起始单元格加单引号防护', () => {
+    const nowMs = new Date(2026, 11, 22, 12, 0, 0).getTime()
+    const usage = new UsageService(db, { now: () => nowMs })
+    usage.record({
+      providerId: 'p1',
+      providerName: '=SUM(A1)',
+      model: '+cmd',
+      taskType: 'agent_chat',
+      thinkingEnabled: false,
+      thinkingDepth: null,
+      tokensIn: 1,
+      tokensOut: 1,
+      reasoningTokens: 0,
+      tokensEstimated: false,
+      costEstimate: null,
+      status: 'success',
+      errorType: null,
+      durationMs: 1,
+      createdAt: new Date(2026, 11, 22, 10, 0, 0).getTime(),
+    })
+    const exported = usage.exportUsageCsv({ period: 'today' })
+    expect(exported.csv).toContain("'=SUM(A1),'+cmd")
+  })
+
   it('清理边界：按 12 个月与最大行数裁剪旧记录', () => {
     const nowMs = new Date(2026, 11, 22, 12, 0, 0).getTime()
     const limited = new UsageService(db, { now: () => nowMs, maxRows: 5, retentionMonths: 12 })
