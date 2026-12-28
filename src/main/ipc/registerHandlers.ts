@@ -24,7 +24,7 @@ import {
   type SyncWarningEvent,
 } from '../../shared/ipcContracts'
 import type { ConnectivityResult } from '../adapters/connectivity'
-import { ImapAdapter, type ImapAdapterConfig } from '../adapters/imap/ImapAdapter'
+import { ImapAdapter, MAX_RAW_MESSAGE_BYTES, type ImapAdapterConfig } from '../adapters/imap/ImapAdapter'
 import { Pop3Client, type Pop3ClientLike, type Pop3ClientOptions } from '../adapters/pop3/Pop3Client'
 import { SmtpSender, type SmtpSenderConfig, type SmtpTransportLike } from '../adapters/smtp/SmtpSender'
 import { buildRawMimeMessage } from '../services/send/mime'
@@ -2749,11 +2749,82 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       if (index < 0 && !wantedName) return notFoundFailure('附件不存在')
 
       const account = getAccountRow(row.account_id)
+      const pickAttachment = (
+        attachments: Array<{ filename: string; contentType: string; content: Buffer }>,
+      ) =>
+        index >= 0
+          ? attachments[index]
+          : attachments.find((item) => item.filename === wantedName)
+      const attachmentResponse = (target: { filename: string; contentType: string; content: Buffer }) =>
+        ok({
+          attachment: {
+            name: target.filename,
+            contentType: target.contentType,
+            size: target.content.length,
+            contentBase64: target.content.toString('base64'),
+          },
+        })
+
+      // POP3 同步不落盘附件二进制；下载时用持久化的 UIDL 重新定位服务器副本并重取原邮件。
+      // 若原邮件已按保留策略从服务器删除，则无法恢复附件，明确报错而不伪造本地缓存。
+      if (account?.type === 'pop3') {
+        if (!account.pop3_host || !account.pop3_port) {
+          return { ok: false, code: 'NOT_AVAILABLE', message: 'POP3 账号未配置完整服务器信息，无法获取附件' }
+        }
+        const pop3Prefix = `pop3:${account.id}:`
+        const remoteUid = row.id.startsWith(pop3Prefix) ? row.id.slice(pop3Prefix.length) : ''
+        if (!remoteUid) {
+          return { ok: false, code: 'NOT_AVAILABLE', message: '邮件缺少 POP3 UIDL 标识，无法安全获取附件' }
+        }
+        const secret = revealAccountSecret(account)
+        if (!secret.ok) return secret.failure
+        const client = createPop3({
+          host: account.pop3_host,
+          port: account.pop3_port,
+          security: normalizeSecurity(account.pop3_security),
+          timeoutMs: 60_000,
+        })
+        try {
+          await client.connect()
+          await client.login(account.username || account.email, secret.password)
+          const uidl = await client.uidl()
+          if (!uidl) {
+            return { ok: false, code: 'NOT_AVAILABLE', message: '服务器不支持 UIDL，无法安全重新定位原邮件' }
+          }
+          const entry = uidl.find((item) => item.uid === remoteUid)
+          if (!entry) {
+            return {
+              ok: false,
+              code: 'NOT_FOUND',
+              message: '服务器上已不存在原邮件（可能已按 POP3 保留策略删除），无法获取附件',
+            }
+          }
+          const raw = await client.retr(entry.index)
+          if (raw.length > MAX_RAW_MESSAGE_BYTES) {
+            return { ok: false, code: 'INPUT_TOO_LARGE', message: '邮件体积超过安全上限，无法按需下载附件' }
+          }
+          const parsedMail = await runParseTask(raw)
+          const target = pickAttachment(parsedMail.attachments)
+          if (!target) {
+            return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
+          }
+          return attachmentResponse(target)
+        } catch (error) {
+          return {
+            ok: false,
+            code: 'UNKNOWN',
+            message: error instanceof Error ? `获取附件失败：${error.message}` : '获取附件失败',
+          }
+        } finally {
+          await client.quit().catch(() => undefined)
+        }
+      }
+
       if (!account || account.type !== 'imap' || !account.imap_host || !account.imap_port) {
         return {
           ok: false,
           code: 'NOT_AVAILABLE',
-          message: '仅 IMAP 账号支持未下载附件的按需获取；POP3 附件下载将在后续版本提供',
+          message: '仅 IMAP 或 POP3 账号支持附件按需获取',
         }
       }
       const folder = db
@@ -2778,20 +2849,11 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           return { ok: false, code: 'INPUT_TOO_LARGE', message: '邮件体积超过安全上限，无法按需下载附件' }
         }
         const parsedMail = await runParseTask(raw)
-        const target = index >= 0
-          ? parsedMail.attachments[index]
-          : parsedMail.attachments.find((item) => item.filename === wantedName)
+        const target = pickAttachment(parsedMail.attachments)
         if (!target) {
           return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
         }
-        return ok({
-          attachment: {
-            name: target.filename,
-            contentType: target.contentType,
-            size: target.content.length,
-            contentBase64: target.content.toString('base64'),
-          },
-        })
+        return attachmentResponse(target)
       } catch (error) {
         return {
           ok: false,
