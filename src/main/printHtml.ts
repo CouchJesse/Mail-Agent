@@ -1,4 +1,5 @@
 import type { PrintEmailRequest } from '../shared/ipcContracts'
+import sanitizeHtml from 'sanitize-html'
 
 export const PRINT_DOCUMENT_CSP = [
   "default-src 'none'",
@@ -11,6 +12,29 @@ export const PRINT_DOCUMENT_CSP = [
   "base-uri 'none'",
   "form-action 'none'",
 ].join('; ')
+
+const PRINT_ALLOWED_TAGS = [
+  'p', 'br', 'div', 'span', 'strong', 'b', 'em', 'i', 'u', 's', 'small', 'sub', 'sup',
+  'ul', 'ol', 'li', 'a', 'blockquote', 'pre', 'code', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'img', 'hr',
+]
+
+/** 主进程打印文档再次清洗，不能信任渲染层传入的 HTML。 */
+export function sanitizePrintHtml(html: string): string {
+  if (!html) return ''
+  return sanitizeHtml(html, {
+    allowedTags: PRINT_ALLOWED_TAGS,
+    allowedAttributes: {
+      '*': ['title', 'class', 'width', 'height'],
+      a: ['href', 'rel'],
+      img: ['src', 'alt'],
+    },
+    allowedSchemes: ['http', 'https', 'mailto'],
+    allowedSchemesByTag: { img: ['data'] },
+    allowProtocolRelative: false,
+    disallowedTagsMode: 'discard',
+  })
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -30,8 +54,9 @@ export function buildPrintHtml(request: PrintEmailRequest): string {
     .filter(([, value]) => Boolean(value))
     .map(([label, value]) => `<div><span class="label">${label}：</span>${escapeHtml(value as string)}</div>`)
     .join('')
-  const body = request.html?.trim()
-    ? `<div class="mail-body">${request.html}</div>`
+  const sanitizedHtml = sanitizePrintHtml(request.html ?? '')
+  const body = sanitizedHtml.trim()
+    ? `<div class="mail-body">${sanitizedHtml}</div>`
     : `<pre class="mail-text">${escapeHtml(request.text ?? '')}</pre>`
   return `<!doctype html>
 <html lang="zh-CN">

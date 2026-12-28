@@ -39,7 +39,15 @@ import { createIpcSenderGuard, isAllowedRendererUrl } from './ipc/senderGuard'
 import { createFileSyncLog } from './services/sync/SyncLog'
 import { closeDatabase } from './db/lifecycle'
 import { withSecurityHeaders } from './protocolSecurity'
-import { buildPrintHtml } from './printHtml'
+import { buildPrintHtml, PRINT_DOCUMENT_CSP } from './printHtml'
+import {
+  createPrintDocument,
+  getPrintDocument,
+  PRINT_HOST,
+  PRINT_SCHEME,
+  printDocumentUrl,
+  releasePrintDocument,
+} from './printDocuments'
 
 const APP_NAME = 'Mail Agent'
 // 打包应用必须忽略环境变量中的开发服务器地址，避免被引导到非受信来源加载界面。
@@ -248,6 +256,7 @@ captureHooks = capture ?? null
 
 protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: PRINT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: true } },
 ])
 
 app.setName(APP_NAME)
@@ -288,6 +297,28 @@ function registerAppProtocol(): void {
       return withSecurityHeaders(response)
     } catch {
       return withSecurityHeaders(new Response('Not Found', { status: 404 }))
+    }
+  })
+}
+
+function registerPrintProtocol(): void {
+  protocol.handle(PRINT_SCHEME, async (request) => {
+    try {
+      const url = new URL(request.url)
+      if (url.host !== PRINT_HOST) return new Response('Not Found', { status: 404 })
+      const token = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+      const html = getPrintDocument(token)
+      if (!html) return new Response('Not Found', { status: 404 })
+      return new Response(html, {
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': PRINT_DOCUMENT_CSP,
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'no-store',
+        },
+      })
+    } catch {
+      return new Response('Not Found', { status: 404 })
     }
   })
 }
@@ -380,33 +411,31 @@ function trackConsoleErrors(win: BrowserWindow, consoleErrors: ConsoleError[]): 
 
 // 在隐藏窗口中渲染邮件 HTML 后调用 webContents.print；取消打印时 printed 为 false
 async function printEmail(request: PrintEmailRequest): Promise<PrintEmailResponse> {
-  const filePath = path.join(
-    app.getPath('temp'),
-    `mail-agent-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`,
-  )
-  const win = new BrowserWindow({
-    show: false,
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      javascript: false,
-      spellcheck: false,
-    },
-  })
+  const printToken = createPrintDocument(buildPrintHtml(request))
+  let win: BrowserWindow | null = null
   try {
-    await fs.promises.writeFile(filePath, buildPrintHtml(request), 'utf8')
-    await win.loadFile(filePath)
+    win = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        javascript: false,
+        spellcheck: false,
+      },
+    })
+    const printWindow = win
+    await printWindow.loadURL(printDocumentUrl(printToken))
     const printed = await new Promise<boolean>((resolve) => {
-      win.webContents.print({ silent: false, printBackground: true }, (success) => resolve(success))
+      printWindow.webContents.print({ silent: false, printBackground: true }, (success) => resolve(success))
     })
     return { printed }
   } catch (error) {
     console.error('[print] 打印邮件失败：', error instanceof Error ? error.message : String(error))
     return { printed: false }
   } finally {
-    if (!win.isDestroyed()) win.destroy()
-    await fs.promises.rm(filePath, { force: true }).catch(() => undefined)
+    if (win && !win.isDestroyed()) win.destroy()
+    releasePrintDocument(printToken)
   }
 }
 
@@ -630,6 +659,7 @@ app.whenReady().then(async () => {
     return
   }
 
+  registerPrintProtocol()
   if (!devServerUrl) registerAppProtocol()
 
   const consoleErrors: ConsoleError[] = []
