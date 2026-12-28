@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeSignatures, normalizeTemplates } from '../../src/shared/composeLibrary'
+import { normalizeComposePreferences, normalizeSignatures, normalizeTemplates } from '../../src/shared/composeLibrary'
 
 describe('签名与模板设置规范化', () => {
   it('过滤非法签名条目并补齐默认字段', () => {
@@ -29,5 +29,17 @@ describe('签名与模板设置规范化', () => {
       { id: 't2', name: '无正文时兼容旧数据', category: '通用', scope: '全部账号', subject: '', body: '' },
     ])
     expect(normalizeTemplates('bad')).toEqual([])
+  })
+
+  it('写信偏好校验默认账号与引用原文开关', () => {
+    expect(normalizeComposePreferences({ defaultAccountId: '  account-1  ', quoteOriginal: false })).toEqual({
+      defaultAccountId: 'account-1',
+      quoteOriginal: false,
+    })
+    expect(normalizeComposePreferences({ defaultAccountId: 42, quoteOriginal: 'false' })).toEqual({
+      defaultAccountId: '',
+      quoteOriginal: true,
+    })
+    expect(normalizeComposePreferences(null)).toEqual({ defaultAccountId: '', quoteOriginal: true })
   })
 })

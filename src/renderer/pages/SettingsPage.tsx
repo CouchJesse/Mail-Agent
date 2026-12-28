@@ -87,6 +87,8 @@ import type { AiSettingsDto } from '../../shared/aiContracts'
 import { isAiPrivacyAccepted } from '../../shared/aiPrivacy'
 import type { UpdateCheckResult, UpdateDownloadResult } from '../../shared/updateContracts'
 import {
+  COMPOSE_PREFERENCES_SETTING_KEY,
+  normalizeComposePreferences,
   normalizeSignatures,
   normalizeTemplates,
   SIGNATURES_SETTING_KEY,
@@ -255,6 +257,8 @@ export function SettingsPage() {
   const [templates, setTemplates] = useState<MailTemplate[]>(() =>
     prototypeMock.settingsTemplates.map((item) => ({ ...item, body: '' })),
   )
+  const [composeDefaultAccountId, setComposeDefaultAccountId] = useState('')
+  const [composeQuoteOriginal, setComposeQuoteOriginal] = useState(true)
   const [signatureOpen, setSignatureOpen] = useState(false)
   const [signatureEditingId, setSignatureEditingId] = useState<string | null>(null)
   const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '全部账号', scene: '新邮件 / 回复', content: '' })
@@ -356,13 +360,19 @@ export function SettingsPage() {
     let cancelled = false
     void (async () => {
       try {
-        const [signatureResult, templateResult] = await Promise.all([
+        const [signatureResult, templateResult, preferencesResult] = await Promise.all([
           invoke('settings:get', { key: SIGNATURES_SETTING_KEY }),
           invoke('settings:get', { key: TEMPLATES_SETTING_KEY }),
+          invoke('settings:get', { key: COMPOSE_PREFERENCES_SETTING_KEY }),
         ])
         if (cancelled) return
         if (signatureResult.ok) setSignatures(normalizeSignatures(signatureResult.value))
         if (templateResult.ok) setTemplates(normalizeTemplates(templateResult.value))
+        if (preferencesResult.ok) {
+          const preferences = normalizeComposePreferences(preferencesResult.value)
+          setComposeDefaultAccountId(preferences.defaultAccountId)
+          setComposeQuoteOriginal(preferences.quoteOriginal)
+        }
       } catch {
         // 读取失败时使用当前空库/演示数据
       }
@@ -388,6 +398,34 @@ export function SettingsPage() {
     if (await saveSetting(TEMPLATES_SETTING_KEY, next)) return true
     setTemplates(previous)
     return false
+  }
+
+  async function updateComposeDefaultAccount(value: string): Promise<void> {
+    const previous = composeDefaultAccountId
+    setComposeDefaultAccountId(value)
+    if (
+      await saveSetting(COMPOSE_PREFERENCES_SETTING_KEY, {
+        defaultAccountId: value,
+        quoteOriginal: composeQuoteOriginal,
+      })
+    ) {
+      return
+    }
+    setComposeDefaultAccountId(previous)
+  }
+
+  async function updateComposeQuoteOriginal(value: boolean): Promise<void> {
+    const previous = composeQuoteOriginal
+    setComposeQuoteOriginal(value)
+    if (
+      await saveSetting(COMPOSE_PREFERENCES_SETTING_KEY, {
+        defaultAccountId: composeDefaultAccountId,
+        quoteOriginal: value,
+      })
+    ) {
+      return
+    }
+    setComposeQuoteOriginal(previous)
   }
 
   useEffect(() => {
@@ -1136,30 +1174,30 @@ export function SettingsPage() {
                       <CardTitle className="text-sm">默认写信设置</CardTitle>
                     </CardHeader>
                     <CardContent className="divide-y">
-                      <SettingRow title="默认发件账号" description="新建邮件时默认使用的账号">
-                        <Select defaultValue="work">
+                      <SettingRow title="默认发件账号" description="新建邮件时默认使用的账号；选择“使用第一个账号”则按账号顺序使用">
+                        <Select
+                          value={composeDefaultAccountId || '__first__'}
+                          onValueChange={(value) =>
+                            void updateComposeDefaultAccount(value === '__first__' ? '' : value)
+                          }
+                        >
                           <SelectTrigger size="sm" className="w-44">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectGroup>
-                              {accounts.length === 0 ? (
-                                <SelectItem value="work" disabled>
-                                  暂无可用发件账号（请先添加账号）
+                              <SelectItem value="__first__">使用第一个账号</SelectItem>
+                              {accounts.map((account) => (
+                                <SelectItem key={account.id} value={account.id}>
+                                  {account.name} · {account.email}
                                 </SelectItem>
-                              ) : (
-                                accounts.map((account) => (
-                                  <SelectItem key={account.id} value={account.id}>
-                                    {account.name} · {account.email}
-                                  </SelectItem>
-                                ))
-                              )}
+                              ))}
                             </SelectGroup>
                           </SelectContent>
                         </Select>
                       </SettingRow>
-                      <SettingRow title="默认正文格式" description="切换到纯文本会丢失已有格式，并给出确认提示">
-                        <Select defaultValue="html">
+                      <SettingRow title="默认正文格式" description="当前版本仅支持富文本；纯文本默认格式尚未接入">
+                        <Select defaultValue="html" disabled>
                           <SelectTrigger size="sm" className="w-28">
                             <SelectValue />
                           </SelectTrigger>
@@ -1171,11 +1209,16 @@ export function SettingsPage() {
                           </SelectContent>
                         </Select>
                       </SettingRow>
-                      <SettingRow title="回复与转发时引用原文" description="默认开启，可在写信时临时取消">
-                        <Switch defaultChecked />
+                      <SettingRow title="回复与转发时引用原文" description="关闭后回复/转发正文留空，由用户手动输入">
+                        <Switch
+                          checked={composeQuoteOriginal}
+                          onCheckedChange={(next) =>
+                            void updateComposeQuoteOriginal(next === true)
+                          }
+                        />
                       </SettingRow>
-                      <SettingRow title="发送成功后" description="发送成功写入已发送文件夹">
-                        <Select defaultValue="list">
+                      <SettingRow title="发送成功后" description="当前版本固定返回邮件列表；留在写信页尚未接入">
+                        <Select defaultValue="list" disabled>
                           <SelectTrigger size="sm" className="w-32">
                             <SelectValue />
                           </SelectTrigger>
@@ -1187,8 +1230,8 @@ export function SettingsPage() {
                           </SelectContent>
                         </Select>
                       </SettingRow>
-                      <SettingRow title="附件单封上限" description="超过上限阻止发送并提示；普通发信上限 25MB">
-                        <Input defaultValue="25" className="h-7 w-20 text-xs" />
+                      <SettingRow title="附件单封上限" description="当前固定 25MB 并阻止超限发送；自定义上限尚未接入">
+                        <Input value="25" readOnly disabled className="h-7 w-20 text-xs" />
                         <span className="text-xs text-muted-foreground">MB</span>
                       </SettingRow>
                     </CardContent>

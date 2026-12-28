@@ -93,12 +93,16 @@ import { prototypeMock } from '@/lib/prototypeMock'
 import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import {
+  COMPOSE_PREFERENCES_SETTING_KEY,
+  DEFAULT_COMPOSE_PREFERENCES,
+  normalizeComposePreferences,
   normalizeSignatures,
   normalizeTemplates,
   SIGNATURES_SETTING_KEY,
   TEMPLATES_SETTING_KEY,
   type MailSignature,
   type MailTemplate,
+  type ComposePreferences,
 } from '../../shared/composeLibrary'
 
 type Recipient = { name: string; email: string }
@@ -601,6 +605,11 @@ export function ComposePage() {
   const [mailSignatures, setMailSignatures] = useState<MailSignature[]>([])
   const [mailTemplates, setMailTemplates] = useState<MailTemplate[]>([])
   const signatureTouchedRef = useRef(false)
+  const [composePreferences, setComposePreferences] = useState<ComposePreferences>({
+    ...DEFAULT_COMPOSE_PREFERENCES,
+  })
+  const [composePreferencesLoaded, setComposePreferencesLoaded] = useState(isMockSource)
+  const defaultAccountAppliedRef = useRef(false)
   const [scheduled, setScheduled] = useState(false)
   const [sendAt, setSendAt] = useState(defaultSendAt)
   const [sending, setSending] = useState(false)
@@ -653,15 +662,19 @@ export function ComposePage() {
     let cancelled = false
     void (async () => {
       try {
-        const [signatureResult, templateResult] = await Promise.all([
+        const [signatureResult, templateResult, preferencesResult] = await Promise.all([
           invoke('settings:get', { key: SIGNATURES_SETTING_KEY }),
           invoke('settings:get', { key: TEMPLATES_SETTING_KEY }),
+          invoke('settings:get', { key: COMPOSE_PREFERENCES_SETTING_KEY }),
         ])
         if (cancelled) return
         if (signatureResult.ok) setMailSignatures(normalizeSignatures(signatureResult.value))
         if (templateResult.ok) setMailTemplates(normalizeTemplates(templateResult.value))
+        if (preferencesResult.ok) setComposePreferences(normalizeComposePreferences(preferencesResult.value))
       } catch {
         // 签名/模板读取失败时保持无签名、无模板，不阻断写信
+      } finally {
+        if (!cancelled) setComposePreferencesLoaded(true)
       }
     })()
     return () => {
@@ -678,6 +691,34 @@ export function ComposePage() {
     const fallback = mailSignatures.find((item) => item.account === '全部账号') ?? mailSignatures[0]
     setSignature((exact ?? fallback)?.id ?? '')
   }, [mailSignatures, accounts, effectiveAccountId])
+
+  useEffect(() => {
+    if (!composePreferencesLoaded || defaultAccountAppliedRef.current) return
+    if (mode !== 'new' || paramDraftId || mailParam) {
+      defaultAccountAppliedRef.current = true
+      return
+    }
+    if (!composePreferences.defaultAccountId) {
+      defaultAccountAppliedRef.current = true
+      return
+    }
+    if (accounts.length === 0) return
+    if (accountId !== '') {
+      defaultAccountAppliedRef.current = true
+      return
+    }
+    if (!accounts.some((account) => account.id === composePreferences.defaultAccountId)) return
+    setAccountId(composePreferences.defaultAccountId)
+    defaultAccountAppliedRef.current = true
+  }, [
+    accountId,
+    accounts,
+    composePreferences.defaultAccountId,
+    composePreferencesLoaded,
+    mailParam,
+    mode,
+    paramDraftId,
+  ])
 
   const visibleTemplates = useMemo(() => {
     const account = accounts.find((item) => item.id === effectiveAccountId)
@@ -916,7 +957,11 @@ export function ComposePage() {
         setBcc([])
         setShowCc(recipients.cc.length > 0)
         setSubject(buildComposeSubject(original.subject, replyMode))
-        editor.commands.setContent(buildQuotedReplyHtml(original, replyMode))
+        if (composePreferences.quoteOriginal) {
+          editor.commands.setContent(buildQuotedReplyHtml(original, replyMode))
+        } else {
+          editor.commands.clearContent()
+        }
         setOriginalReady(true)
         setOriginalLoading(false)
       } catch (error) {
@@ -929,7 +974,7 @@ export function ComposePage() {
     return () => {
       cancelled = true
     }
-  }, [editor, needsOriginal, mailParam, replyMode, originalReloadToken])
+  }, [composePreferences.quoteOriginal, editor, needsOriginal, mailParam, replyMode, originalReloadToken])
 
   useEffect(() => {
     if (!editor) return

@@ -1,5 +1,6 @@
 export const SIGNATURES_SETTING_KEY = 'ui.signatures'
 export const TEMPLATES_SETTING_KEY = 'ui.templates'
+export const COMPOSE_PREFERENCES_SETTING_KEY = 'ui.compose.preferences'
 
 export interface MailSignature {
   id: string
@@ -16,6 +17,16 @@ export interface MailTemplate {
   scope: string
   subject: string
   body: string
+}
+
+export interface ComposePreferences {
+  defaultAccountId: string
+  quoteOriginal: boolean
+}
+
+export const DEFAULT_COMPOSE_PREFERENCES: ComposePreferences = {
+  defaultAccountId: '',
+  quoteOriginal: true,
 }
 
 const MAX_LIBRARY_ITEMS = 100
@@ -64,4 +75,15 @@ export function normalizeTemplates(value: unknown): MailTemplate[] {
     })
   }
   return result
+}
+
+export function normalizeComposePreferences(value: unknown): ComposePreferences {
+  if (!value || typeof value !== 'object') return { ...DEFAULT_COMPOSE_PREFERENCES }
+  const record = value as Record<string, unknown>
+  return {
+    defaultAccountId: text(record.defaultAccountId, '', 200).trim(),
+    quoteOriginal: typeof record.quoteOriginal === 'boolean'
+      ? record.quoteOriginal
+      : DEFAULT_COMPOSE_PREFERENCES.quoteOriginal,
+  }
 }
