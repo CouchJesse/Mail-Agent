@@ -764,6 +764,7 @@ export class AggregationService {
       ]
       const response = await this.providers.gateway.chatJson({
         baseUrl: target.baseUrl,
+        allowLocalGateway: target.allowLocalGateway,
         apiKey: target.apiKey,
         model: target.model,
         messages,
@@ -843,6 +844,7 @@ export class AggregationService {
       ]
       const response = await this.providers.gateway.chatJson({
         baseUrl: target.baseUrl,
+        allowLocalGateway: target.allowLocalGateway,
         apiKey: target.apiKey,
         model: target.model,
         messages,

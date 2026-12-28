@@ -136,6 +136,7 @@ beforeEach(async () => {
   providers.saveProvider({
     name: 'DraftAI',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-draft-key',
     models: ['draft-model'],
     defaultModel: 'draft-model',

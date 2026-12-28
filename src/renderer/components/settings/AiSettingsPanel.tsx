@@ -199,6 +199,7 @@ interface NormalizedProviderForm {
   model: string | null
   inputPricePerM: number | null
   outputPricePerM: number | null
+  allowLocalGateway: boolean
 }
 
 function AddProviderDialog({
@@ -216,6 +217,7 @@ function AddProviderDialog({
   const [baseUrl, setBaseUrl] = useState('https://api.example.com/v1')
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState('')
+  const [allowLocalGateway, setAllowLocalGateway] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -257,6 +259,20 @@ function AddProviderDialog({
             />
           </Field>
           <Field>
+            <label className="flex items-start gap-2 text-xs">
+              <Checkbox
+                checked={allowLocalGateway}
+                onCheckedChange={(value) => setAllowLocalGateway(value === true)}
+              />
+              <span>
+                <span className="font-medium">允许访问本机/私网地址</span>
+                <span className="mt-1 block text-muted-foreground">
+                  仅在明确使用 Ollama 等本地或局域网网关时开启；关闭时主进程会拒绝回环、私网、链路本地地址以及跨源重定向。
+                </span>
+              </span>
+            </label>
+          </Field>
+          <Field>
             <FieldLabel htmlFor="prov-model">默认模型（可稍后获取模型列表）</FieldLabel>
             <Input
               id="prov-model"
@@ -284,7 +300,7 @@ function AddProviderDialog({
               }
               setSubmitting(true)
               try {
-                const result = await onSubmit(validation.normalized)
+                const result = await onSubmit({ ...validation.normalized, allowLocalGateway })
                 if (!result.ok) {
                   toast.error(result.error ?? '保存配置失败')
                   return
@@ -292,6 +308,7 @@ function AddProviderDialog({
                 setName('')
                 setApiKey('')
                 setModel('')
+                setAllowLocalGateway(false)
                 onOpenChange(false)
               } finally {
                 setSubmitting(false)
@@ -315,6 +332,7 @@ export function AiSettingsPanel() {
   const [apiKeyEditing, setApiKeyEditing] = useState(false)
   const [apiKeyValue, setApiKeyValue] = useState('')
   const [model, setModel] = useState(isMock ? 'deepseek-chat' : '')
+  const [allowLocalGateway, setAllowLocalGateway] = useState(false)
   const [inputPrice, setInputPrice] = useState(isMock ? '2' : '')
   const [outputPrice, setOutputPrice] = useState(isMock ? '8' : '')
   const [testState, setTestState] = useState<'idle' | 'testing' | 'success' | 'error'>('idle')
@@ -464,6 +482,7 @@ export function AiSettingsPanel() {
     setInputPrice(selected.inputPrice !== undefined ? String(selected.inputPrice) : '')
     setOutputPrice(selected.outputPrice !== undefined ? String(selected.outputPrice) : '')
     setSupportsThinking(selected.thinking)
+    setAllowLocalGateway(selected.allowLocalGateway)
     setTestState(selected.verified ? 'success' : 'idle')
     setApiKeyEditing(false)
     setApiKeyValue('')
@@ -476,6 +495,7 @@ export function AiSettingsPanel() {
     selected?.defaultModel,
     selected?.inputPrice,
     selected?.outputPrice,
+    selected?.allowLocalGateway,
   ])
 
   function modelOptionsFor(provider: Provider | undefined, currentModel: string): string[] {
@@ -495,11 +515,13 @@ export function AiSettingsPanel() {
     apiKey?: string
     currentModel?: string
     silent?: boolean
+    allowLocalGateway?: boolean
   } = {}) {
     if (isMock) return
     const provider = options.provider ?? selected
     if (!provider) return
     const targetUrl = (options.url ?? provider.baseUrl ?? '').trim()
+    const targetAllowsLocal = options.allowLocalGateway ?? provider.allowLocalGateway
     const currentModel = ((options.currentModel ?? model).trim() || (provider.defaultModel ?? '').trim())
     const requestId = ++modelsRequestRef.current
     setModelsLoading(true)
@@ -510,6 +532,7 @@ export function AiSettingsPanel() {
         baseUrl: targetUrl,
         ...(options.apiKey?.trim() ? { apiKey: options.apiKey.trim() } : {}),
         ...(currentModel ? { model: currentModel } : {}),
+        allowLocalGateway: targetAllowsLocal,
       })
       if (requestId !== modelsRequestRef.current) return
       if (!res.ok) {
@@ -554,6 +577,7 @@ export function AiSettingsPanel() {
       url: selected.baseUrl,
       currentModel: selected.defaultModel,
       silent: true,
+      allowLocalGateway: selected.allowLocalGateway,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isMock, selected])
@@ -587,6 +611,7 @@ export function AiSettingsPanel() {
         inputPricePerM: selected.inputPrice ?? null,
         outputPricePerM: selected.outputPrice ?? null,
         supportsThinking: thinkingFromLabel(selected.thinking),
+        allowLocalGateway: selected.allowLocalGateway,
       })
       if (seq !== modelSaveSeqRef.current) return
       if (!res.ok) {
@@ -624,6 +649,7 @@ export function AiSettingsPanel() {
         ...(apiKeyValue.trim() ? { apiKey: apiKeyValue.trim() } : {}),
         ...(model.trim() ? { model: model.trim() } : {}),
         probeThinking: false,
+        allowLocalGateway,
       })
       if (!res.ok) {
         setTestState('error')
@@ -689,6 +715,7 @@ export function AiSettingsPanel() {
                 inputPrice: inputPrice ? Number(inputPrice) : undefined,
                 outputPrice: outputPrice ? Number(outputPrice) : undefined,
                 thinking: supportsThinking,
+                allowLocalGateway,
                 verified: testState === 'success',
               }
             : p,
@@ -721,6 +748,7 @@ export function AiSettingsPanel() {
         enabled: selected.enabled,
         isDefault: selected.isDefault,
         supportsThinking: thinkingFromLabel(supportsThinking),
+        allowLocalGateway,
       })
       const res = await invoke('ai:providers:save', input)
       if (!res.ok) {
@@ -790,6 +818,7 @@ export function AiSettingsPanel() {
           enabled: selected.enabled,
           isDefault: selected.isDefault,
           supportsThinking: thinkingFromLabel(supportsThinking),
+          allowLocalGateway,
         }),
       )
       if (!res.ok) {
@@ -935,6 +964,7 @@ export function AiSettingsPanel() {
         models: normalized.model ? [normalized.model] : ['未获取'],
         defaultModel: normalized.model || '未获取',
         enabled: true,
+        allowLocalGateway: normalized.allowLocalGateway,
         verified: false,
         thinking: '自动探测',
         inputPrice: normalized.inputPricePerM ?? undefined,
@@ -948,7 +978,7 @@ export function AiSettingsPanel() {
     try {
       const res = await invoke(
         'ai:providers:save',
-        buildProviderSaveInput(normalized, { supportsThinking: 'unknown' }),
+        buildProviderSaveInput(normalized, { supportsThinking: 'unknown', allowLocalGateway: normalized.allowLocalGateway }),
       )
       if (!res.ok) {
         const message = res.message ?? '新增配置失败'
@@ -1251,6 +1281,11 @@ export function AiSettingsPanel() {
                         已停用
                       </Badge>
                     )}
+                    {provider.allowLocalGateway && (
+                      <Badge variant="outline" className="text-[10px] text-warning">
+                        已允许本机/私网
+                      </Badge>
+                    )}
                   </div>
                   <span className="truncate font-mono text-[11px] text-muted-foreground">
                     {provider.baseUrl} · {provider.defaultModel || '未设置默认模型'}
@@ -1352,6 +1387,21 @@ export function AiSettingsPanel() {
                 )}
               </Field>
             </div>
+
+            <label className="flex items-start gap-2 rounded-md border p-3 text-xs">
+              <Checkbox
+                id="ai-allow-local-gateway"
+                checked={allowLocalGateway}
+                onCheckedChange={(value) => setAllowLocalGateway(value === true)}
+              />
+              <span>
+                <span className="font-medium">允许访问本机/私网地址</span>
+                <span className="mt-1 block text-muted-foreground">
+                  关闭时，主进程会拒绝解析到回环、私网、链路本地或保留地址的 AI 服务请求，并阻止跨源重定向。仅在明确使用
+                  Ollama 等本地/局域网网关时开启。
+                </span>
+              </span>
+            </label>
 
             <div className="grid gap-3 md:grid-cols-2">
               <Field>

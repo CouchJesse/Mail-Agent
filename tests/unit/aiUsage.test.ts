@@ -83,6 +83,7 @@ function createProvider(overrides: Record<string, unknown> = {}) {
   return providerService.saveProvider({
     name: 'DeepSeek',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-test-key-1234',
     models: ['m1'],
     defaultModel: 'm1',
@@ -127,6 +128,7 @@ describe('UsageService 与网关挂钩', () => {
     }
     const result = await gateway.run({
       baseUrl: server.url,
+      allowLocalGateway: true,
       apiKey: 'sk-test-key-1234',
       model: 'm1',
       messages: [{ role: 'user', content: '你好' }],
@@ -142,6 +144,7 @@ describe('UsageService 与网关挂钩', () => {
     await expect(
       gateway.run({
         baseUrl: server.url,
+        allowLocalGateway: true,
         apiKey: 'sk-test-key-1234',
         model: 'm1',
         messages: [{ role: 'user', content: '你好' }],
@@ -166,6 +169,7 @@ describe('UsageService 与网关挂钩', () => {
     await expect(
       gateway.run({
         baseUrl: server.url,
+        allowLocalGateway: true,
         apiKey: 'sk-test-key-1234',
         model: 'm1',
         messages: [{ role: 'user', content: '你好' }],

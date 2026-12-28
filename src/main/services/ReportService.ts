@@ -286,6 +286,7 @@ export class ReportService {
     const modelCall = async (messages: ChatMessage[], signal?: AbortSignal) => {
       return this.providers!.gateway.run({
         baseUrl: target.baseUrl,
+        allowLocalGateway: target.allowLocalGateway,
         apiKey: target.apiKey,
         model: target.model,
         messages,
@@ -326,6 +327,7 @@ export class ReportService {
     try {
       const outlineResponse = await this.providers.gateway.chatJson({
         baseUrl: target.baseUrl,
+        allowLocalGateway: target.allowLocalGateway,
         apiKey: target.apiKey,
         model: target.model,
         messages: [
@@ -405,6 +407,7 @@ export class ReportService {
       try {
         const stream = this.providers.gateway.chat({
           baseUrl: target.baseUrl,
+          allowLocalGateway: target.allowLocalGateway,
           apiKey: target.apiKey,
           model: target.model,
           messages: [

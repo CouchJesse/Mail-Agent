@@ -539,6 +539,7 @@ export class DraftService {
   ) {
     return {
       baseUrl: target.baseUrl,
+      allowLocalGateway: target.allowLocalGateway,
       apiKey: target.apiKey,
       model: target.model,
       messages,

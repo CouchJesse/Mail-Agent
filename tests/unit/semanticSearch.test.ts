@@ -155,6 +155,7 @@ function configureProvider(): void {
   providers.saveProvider({
     name: 'SearchAI',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-search-key',
     models: ['search-model'],
     defaultModel: 'search-model',

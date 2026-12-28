@@ -129,6 +129,7 @@ function createProvider(overrides: Record<string, unknown> = {}) {
   return service.saveProvider({
     name: 'DeepSeek',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-test-key-1234',
     models: ['deepseek-chat', 'deepseek-reasoner'],
     defaultModel: 'deepseek-chat',
@@ -278,6 +279,7 @@ describe('ProviderService 连通性测试与模型列表', () => {
         baseUrl: server.url,
         apiKey: 'sk-x',
         model: 'm1',
+        allowLocalGateway: true,
         ...(timeoutMs ? { timeoutMs } : {}),
       })
 
@@ -316,7 +318,15 @@ describe('ProviderService 连通性测试与模型列表', () => {
     await closed.close()
     const networkUrl = `http://127.0.0.1:${closedPort}/v1`
     // 已关闭服务器仍可能复用端口，使用不可路由端口更稳定
-    const unreachable = await service.testProviderConnection({ baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'k', model: 'm', timeoutMs: 800 }).catch((error) => error)
+    const unreachable = await service
+      .testProviderConnection({
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'k',
+        model: 'm',
+        timeoutMs: 800,
+        allowLocalGateway: true,
+      })
+      .catch((error) => error)
     if (unreachable instanceof Error) throw unreachable
     expect(['network', 'timeout']).toContain(unreachable.category)
     void networkUrl
@@ -577,6 +587,7 @@ describe('ai IPC 通道', () => {
       apiKey: 'sk-ipc-secret-9999',
       models: ['m1'],
       defaultModel: 'm1',
+      allowLocalGateway: true,
     })
     expect(saved.ok).toBe(true)
     if (!saved.ok) return

@@ -1135,6 +1135,7 @@ export class SummaryService {
       try {
         result = await this.providers.gateway.run({
           baseUrl: target.baseUrl,
+          allowLocalGateway: target.allowLocalGateway,
           apiKey: target.apiKey,
           model: target.model,
           messages,

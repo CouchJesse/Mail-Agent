@@ -145,6 +145,7 @@ function createProvider(overrides: Record<string, unknown> = {}) {
   return providers.saveProvider({
     name: 'TestAI',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-summary-key',
     models: ['sum-model'],
     defaultModel: 'sum-model',

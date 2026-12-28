@@ -709,6 +709,7 @@ export class AgentRuntime {
         const requestMessages = trimContextMessages(messages, this.contextBudgetChars)
         const stream = this.providers.gateway.chat({
           baseUrl: target.baseUrl,
+          allowLocalGateway: target.allowLocalGateway,
           apiKey: target.apiKey,
           model,
           messages: requestMessages,

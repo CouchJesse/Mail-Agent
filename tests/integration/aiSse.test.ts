@@ -41,6 +41,7 @@ describe('OpenAI SSE 集成', () => {
       const gateway = new AIGateway()
       const iterator = gateway.chat({
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        allowLocalGateway: true,
         model: 'mock-model',
         messages: [{ role: 'user', content: '找报价邮件' }],
         tools: [

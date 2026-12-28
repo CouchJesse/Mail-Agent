@@ -208,6 +208,7 @@ beforeEach(async () => {
   providers.saveProvider({
     name: 'AgentAI',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-agent-key',
     models: ['agent-model'],
     defaultModel: 'agent-model',

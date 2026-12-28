@@ -26,6 +26,7 @@ describe('AI 隐私说明版本门禁', () => {
     providerId = service.saveProvider({
       name: 'Local Test',
       baseUrl: 'http://127.0.0.1:1/v1',
+      allowLocalGateway: true,
       apiKey: 'sk-test',
       models: ['m1'],
       defaultModel: 'm1',
@@ -58,13 +59,19 @@ describe('AI 隐私说明版本门禁', () => {
       code: 'privacy_required',
     })
     expect(() =>
-      enforced.saveProvider({ name: 'Blocked', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'sk-test' }),
+      enforced.saveProvider({
+        name: 'Blocked',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-test',
+        allowLocalGateway: true,
+      }),
     ).toThrow(/隐私说明/)
 
     enforced.setAiSetting('privacyAccepted', true)
     expect(enforced.resolveChatTarget({ taskType: 'agent_chat' })).toMatchObject({
       providerId,
       baseUrl: 'http://127.0.0.1:1/v1',
+      allowLocalGateway: true,
     })
 
     db.prepare("UPDATE app_settings SET value_json = '\"old-version\"' WHERE key = 'ai.privacyNoticeVersion'").run()

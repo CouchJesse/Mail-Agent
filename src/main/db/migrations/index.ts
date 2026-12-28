@@ -17,6 +17,7 @@ import { migration0015 } from './0015_fts_external_content'
 import { migration0016 } from './0016_account_retention'
 import { migration0017 } from './0017_outbox_client_token'
 import { migration0018 } from './0018_dedupe_sent_copies'
+import { migration0019 } from './0019_ai_local_gateway'
 
 export const migrations: Migration[] = [
   migration0001,
@@ -37,4 +38,5 @@ export const migrations: Migration[] = [
   migration0016,
   migration0017,
   migration0018,
+  migration0019,
 ]

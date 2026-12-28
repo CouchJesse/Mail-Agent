@@ -56,12 +56,31 @@ function saveProvider(overrides: Record<string, unknown> = {}) {
 }
 
 describe('SEC-01 AI Provider 凭据与 Base URL 绑定', () => {
-  it('拒绝远程明文 HTTP 与带用户名密码的 Base URL，允许 HTTPS 与本机回环 HTTP', () => {
+  it('拒绝远程明文 HTTP、带用户名密码以及未显式放行的本地 Base URL', () => {
     expect(() => saveProvider({ baseUrl: 'http://api.example.com/v1' })).toThrow(/HTTPS/)
     expect(() => saveProvider({ baseUrl: 'https://user:pass@api.example.com/v1' })).toThrow(/用户名或密码/)
     expect(() => saveProvider({ baseUrl: 'https://api.example.com/v1' })).not.toThrow()
-    expect(() => saveProvider({ name: '本地模型', baseUrl: 'http://127.0.0.1:11434/v1' })).not.toThrow()
-    expect(() => saveProvider({ name: '本地模型二', baseUrl: 'http://localhost:11434/v1' })).not.toThrow()
+    expect(() => saveProvider({ name: '本地模型', baseUrl: 'http://127.0.0.1:11434/v1' })).toThrow(/本机或私网/)
+    expect(() =>
+      saveProvider({ name: '内网模型', baseUrl: 'https://10.0.0.8/v1' }),
+    ).toThrow(/本机或私网/)
+    expect(() =>
+      saveProvider({ name: '元数据地址', baseUrl: 'https://169.254.169.254/v1' }),
+    ).toThrow(/本机或私网/)
+    expect(() =>
+      saveProvider({
+        name: '本地模型',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        allowLocalGateway: true,
+      }),
+    ).not.toThrow()
+    expect(() =>
+      saveProvider({
+        name: '本地模型二',
+        baseUrl: 'http://localhost:11434/v1',
+        allowLocalGateway: true,
+      }),
+    ).not.toThrow()
   })
 
   it('已有配置更换 origin 且未重新输入 API Key 时拒绝测试与获取模型，且不发起网络请求', async () => {

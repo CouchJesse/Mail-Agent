@@ -24,6 +24,7 @@ import type {
 } from '../../../shared/aiContracts'
 import { AI_PRIVACY_NOTICE_VERSION, isAiPrivacyAccepted } from '../../../shared/aiPrivacy'
 import { AIGateway, AiError } from './gateway'
+import { createGuardedAiFetch, findOutboundPolicyError, isExplicitLocalHost } from './outboundPolicy'
 import type { UsageService } from './usageService'
 import {
   probeThinkingCapability,
@@ -82,6 +83,7 @@ interface ProviderRow {
   output_price_per_m: number | null
   supports_thinking: string
   thinking_profile_json: string
+  allow_local_gateway: number
   verified: number
   last_test_at: number | null
   last_test_result: string | null
@@ -100,7 +102,7 @@ interface TaskRouteRow {
 
 type HttpOutcome =
   | { ok: true; status: number; text: string }
-  | { ok: false; kind: 'timeout' | 'network'; message: string }
+  | { ok: false; kind: 'timeout' | 'network' | 'policy'; message: string }
 
 export interface ProviderServiceOptions {
   vault?: VaultService
@@ -124,6 +126,7 @@ export interface ResolvedChatTarget {
   providerId: string
   providerName: string
   baseUrl: string
+  allowLocalGateway: boolean
   apiKey: string
   model: string
   thinking: ResolvedThinkingSettings
@@ -185,7 +188,7 @@ function originOf(rawUrl: string): string | null {
   }
 }
 
-function normalizeBaseUrl(raw: string): string {
+function normalizeBaseUrl(raw: string, allowLocalGateway = false): string {
   const trimmed = raw.trim()
   if (!/^https?:\/\//i.test(trimmed)) {
     throw validationError('Base URL 必须以 http:// 或 https:// 开头')
@@ -199,6 +202,11 @@ function normalizeBaseUrl(raw: string): string {
   }
   if (parsed.username || parsed.password) {
     throw validationError('Base URL 不能包含用户名或密码')
+  }
+  if (!allowLocalGateway && isExplicitLocalHost(parsed.hostname)) {
+    throw validationError(
+      'Base URL 指向本机或私网地址；如确需使用本地/局域网网关，请开启「允许访问本机/私网地址」',
+    )
   }
   if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
     throw validationError('Base URL 必须使用 HTTPS（仅本机回环地址允许 HTTP）')
@@ -273,7 +281,7 @@ export class ProviderService {
   private readonly now: () => number
   readonly gateway: AIGateway
   readonly usage?: UsageService
-  private readonly fetchImpl: typeof fetch
+  private readonly fetchImpl?: typeof fetch
   private readonly testTimeoutMs: number
   private readonly privacyEnforced: boolean
 
@@ -286,15 +294,18 @@ export class ProviderService {
     this.gateway =
       options.gateway ??
       new AIGateway(
-        usage
-          ? {
+        {
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          ...(usage
+            ? {
               onUsage: (event) => {
                 usage.recordGatewayUsage(event)
               },
             }
-          : {},
+            : {}),
+        },
       )
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
+    this.fetchImpl = options.fetchImpl
     this.testTimeoutMs = options.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS
   }
 
@@ -309,10 +320,11 @@ export class ProviderService {
     this.assertPrivacyAccepted()
     const name = String(input?.name ?? '').trim()
     if (name.length < 1 || name.length > 30) throw validationError('配置名称需为 1–30 个字符')
-    const baseUrl = normalizeBaseUrl(String(input?.baseUrl ?? ''))
 
     const existing = input.id ? this.getRow(input.id) : undefined
     if (input.id && !existing) throw new ProviderServiceError('not_found', '配置不存在')
+    const allowLocalGateway = input.allowLocalGateway ?? (existing?.allow_local_gateway === 1)
+    const baseUrl = normalizeBaseUrl(String(input?.baseUrl ?? ''), allowLocalGateway)
 
     const duplicate = this.db
       .prepare('SELECT id, name FROM ai_providers WHERE id != ?')
@@ -410,7 +422,12 @@ export class ProviderService {
     if (finalIsDefault) enabled = true
 
     const timestamp = this.now()
-    const configChanged = Boolean(existing && (existing.base_url !== baseUrl || keyChanged))
+    const configChanged = Boolean(
+      existing &&
+        (existing.base_url !== baseUrl ||
+          keyChanged ||
+          (existing.allow_local_gateway === 1) !== allowLocalGateway),
+    )
     const verified = configChanged ? 0 : existing?.verified ?? 0
     const lastTestAt = configChanged ? null : existing?.last_test_at ?? null
     const lastTestResult = configChanged ? null : existing?.last_test_result ?? null
@@ -429,6 +446,7 @@ export class ProviderService {
       outputPricePerM,
       supportsThinking,
       thinkingProfileJson: JSON.stringify(thinkingProfile),
+      allowLocalGateway: allowLocalGateway ? 1 : 0,
       verified,
       lastTestAt,
       lastTestResult,
@@ -447,6 +465,7 @@ export class ProviderService {
                 models_json=@modelsJson, default_model=@defaultModel, enabled=@enabled, is_default=@isDefault,
                 input_price_per_m=@inputPricePerM, output_price_per_m=@outputPricePerM,
                 supports_thinking=@supportsThinking, thinking_profile_json=@thinkingProfileJson,
+                allow_local_gateway=@allowLocalGateway,
                 verified=@verified, last_test_at=@lastTestAt, last_test_result=@lastTestResult, updated_at=@updatedAt
               WHERE id=@id`,
           )
@@ -456,10 +475,10 @@ export class ProviderService {
           .prepare(
             `INSERT INTO ai_providers(id, name, base_url, secret_ref, key_last4, models_json, default_model,
                 enabled, is_default, input_price_per_m, output_price_per_m, supports_thinking,
-                thinking_profile_json, verified, last_test_at, last_test_result, created_at, updated_at)
+                thinking_profile_json, allow_local_gateway, verified, last_test_at, last_test_result, created_at, updated_at)
               VALUES (@id, @name, @baseUrl, @secretRef, @keyLast4, @modelsJson, @defaultModel,
                 @enabled, @isDefault, @inputPricePerM, @outputPricePerM, @supportsThinking,
-                @thinkingProfileJson, @verified, @lastTestAt, @lastTestResult, @createdAt, @updatedAt)`,
+                @thinkingProfileJson, @allowLocalGateway, @verified, @lastTestAt, @lastTestResult, @createdAt, @updatedAt)`,
           )
           .run(values)
       }
@@ -491,7 +510,8 @@ export class ProviderService {
     this.assertPrivacyAccepted()
     const providerRow = input.providerId ? this.getRow(input.providerId) : undefined
     if (input.providerId && !providerRow) throw new ProviderServiceError('not_found', '配置不存在')
-    const baseUrl = normalizeBaseUrl(input.baseUrl ?? providerRow?.base_url ?? '')
+    const allowLocalGateway = input.allowLocalGateway ?? (providerRow?.allow_local_gateway === 1)
+    const baseUrl = normalizeBaseUrl(input.baseUrl ?? providerRow?.base_url ?? '', allowLocalGateway)
     const apiKey = this.resolveRequestApiKey(input.apiKey, providerRow, baseUrl)
     const models = providerRow ? parseStringArray(providerRow.models_json) : []
     const model = (input.model ?? providerRow?.default_model ?? models[0] ?? '').trim()
@@ -506,6 +526,7 @@ export class ProviderService {
       `${baseUrl}/models`,
       { method: 'GET', headers },
       timeoutMs,
+      allowLocalGateway,
     )
     if (!modelsOutcome.ok) {
       result = this.failureFromOutcome(modelsOutcome, 'models', started)
@@ -535,6 +556,7 @@ export class ProviderService {
           }),
         },
         timeoutMs,
+        allowLocalGateway,
       )
       if (!chatOutcome.ok) {
         result = this.failureFromOutcome(chatOutcome, 'chat', started)
@@ -587,6 +609,7 @@ export class ProviderService {
           try {
             const response = await this.gateway.run({
               baseUrl,
+              allowLocalGateway,
               apiKey,
               model: probeModelName,
               messages: [{ role: 'user', content: '请用一句话说明你的思考过程。' }],
@@ -645,12 +668,20 @@ export class ProviderService {
     this.assertPrivacyAccepted()
     const providerRow = input.providerId ? this.getRow(input.providerId) : undefined
     if (input.providerId && !providerRow) throw new ProviderServiceError('not_found', '配置不存在')
-    const baseUrl = normalizeBaseUrl(input.baseUrl ?? providerRow?.base_url ?? '')
+    const allowLocalGateway = input.allowLocalGateway ?? (providerRow?.allow_local_gateway === 1)
+    const baseUrl = normalizeBaseUrl(input.baseUrl ?? providerRow?.base_url ?? '', allowLocalGateway)
     const apiKey = this.resolveRequestApiKey(input.apiKey, providerRow, baseUrl)
     const existingModels = providerRow ? parseStringArray(providerRow.models_json) : []
     const model = (input.model ?? providerRow?.default_model ?? existingModels[0] ?? '').trim()
 
-    return this.listModelsInternal(baseUrl, apiKey, model, existingModels, input.timeoutMs ?? this.testTimeoutMs)
+    return this.listModelsInternal(
+      baseUrl,
+      apiKey,
+      model,
+      existingModels,
+      input.timeoutMs ?? this.testTimeoutMs,
+      allowLocalGateway,
+    )
   }
 
   private async listModelsInternal(
@@ -659,11 +690,12 @@ export class ProviderService {
     model: string,
     existingModels: string[],
     timeoutMs: number,
+    allowLocalGateway: boolean,
   ): Promise<AiListModelsResult> {
     const started = Date.now()
     const headers: Record<string, string> = { accept: 'application/json' }
     if (apiKey) headers.authorization = `Bearer ${apiKey}`
-    const modelsOutcome = await this.httpRequest(`${baseUrl}/models`, { method: 'GET', headers }, timeoutMs)
+    const modelsOutcome = await this.httpRequest(`${baseUrl}/models`, { method: 'GET', headers }, timeoutMs, allowLocalGateway)
     if (!modelsOutcome.ok) {
       const failure = this.failureFromOutcome(modelsOutcome, 'models', started)
       return { models: existingModels, source: 'manual', fallback: true, category: failure.category, message: failure.message }
@@ -695,6 +727,7 @@ export class ProviderService {
           }),
         },
         timeoutMs,
+        allowLocalGateway,
       )
       if (chatOutcome.ok && chatOutcome.status >= 200 && chatOutcome.status < 300) {
         return {
@@ -944,6 +977,7 @@ export class ProviderService {
       providerId: selected.id,
       providerName: selected.name,
       baseUrl: selected.base_url,
+      allowLocalGateway: selected.allow_local_gateway === 1,
       apiKey,
       model: thinking.model || model,
       thinking,
@@ -1146,6 +1180,7 @@ export class ProviderService {
       outputPricePerM: row.output_price_per_m,
       supportsThinking: supports,
       thinkingProfile: parseThinkingProfile(row.thinking_profile_json),
+      allowLocalGateway: row.allow_local_gateway === 1,
       verified: row.verified === 1,
       lastTestAt: row.last_test_at,
       lastTestResult: parseLastTestResult(row.last_test_result),
@@ -1154,7 +1189,12 @@ export class ProviderService {
     }
   }
 
-  private async httpRequest(url: string, init: RequestInit, timeoutMs: number): Promise<HttpOutcome> {
+  private async httpRequest(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    allowLocalGateway: boolean,
+  ): Promise<HttpOutcome> {
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
@@ -1162,11 +1202,14 @@ export class ProviderService {
       controller.abort()
     }, timeoutMs)
     try {
-      const response = await this.fetchImpl(url, { ...init, signal: controller.signal })
+      const fetchImpl = createGuardedAiFetch({ allowLocalGateway, fetchImpl: this.fetchImpl })
+      const response = await fetchImpl(url, { ...init, signal: controller.signal })
       const text = await response.text()
       return { ok: true, status: response.status, text }
     } catch (error) {
       if (timedOut) return { ok: false, kind: 'timeout', message: '请求超时' }
+      const policyError = findOutboundPolicyError(error)
+      if (policyError) return { ok: false, kind: 'policy', message: policyError.message }
       return {
         ok: false,
         kind: 'network',
@@ -1188,6 +1231,16 @@ export class ProviderService {
         category: 'timeout',
         message: '请求超时（10 秒）',
         suggestion: '请检查网络或服务端点是否可以访问',
+        latencyMs: Date.now() - started,
+        via,
+      }
+    }
+    if (outcome.kind === 'policy') {
+      return {
+        ok: false,
+        category: 'blocked',
+        message: outcome.message,
+        suggestion: '如确实使用本地/局域网网关，请在 AI 服务配置中开启「允许访问本机/私网地址」后重试',
         latencyMs: Date.now() - started,
         via,
       }

@@ -232,7 +232,14 @@ beforeEach(async () => {
   serverUrl = `http://127.0.0.1:${address.port}/v1`
   const vault = new VaultService(db, fakeCrypto)
   const providers = new ProviderService(db, { vault, now: () => now })
-  providers.saveProvider({ name: 'AgentAI', baseUrl: serverUrl, apiKey: 'sk-test', models: ['agent-model'], defaultModel: 'agent-model' })
+  providers.saveProvider({
+    name: 'AgentAI',
+    baseUrl: serverUrl,
+    apiKey: 'sk-test',
+    models: ['agent-model'],
+    defaultModel: 'agent-model',
+    allowLocalGateway: true,
+  })
   const pending = new PendingOpsService(db, write, { now: () => now })
   const ops = new MailOpsService(db, write, { pending, now: () => now })
   actions = new AgentActionService(db, query, ops, { now: () => now })

@@ -157,6 +157,7 @@ beforeEach(async () => {
   providers.saveProvider({
     name: 'ReportAI',
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    allowLocalGateway: true,
     apiKey: 'sk-test',
     models: ['report-model'],
     defaultModel: 'report-model',

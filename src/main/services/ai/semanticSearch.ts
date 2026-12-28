@@ -522,6 +522,7 @@ export class SemanticSearchService {
   private buildGatewayRequest(target: ResolvedChatTarget, messages: ChatMessage[], signal: AbortSignal) {
     return {
       baseUrl: target.baseUrl,
+      allowLocalGateway: target.allowLocalGateway,
       apiKey: target.apiKey,
       model: target.model,
       messages,

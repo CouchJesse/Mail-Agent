@@ -142,6 +142,7 @@ function configureProvider(): void {
   providers.saveProvider({
     name: 'LabelAI',
     baseUrl: server.url,
+    allowLocalGateway: true,
     apiKey: 'sk-label-key',
     models: ['label-model'],
     defaultModel: 'label-model',

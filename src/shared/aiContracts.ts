@@ -12,6 +12,7 @@ export type AiConnectionCategory =
   | 'rate_limit'
   | 'quota'
   | 'bad_request'
+  | 'blocked'
   | 'network'
   | 'timeout'
   | 'server'
@@ -54,6 +55,7 @@ export interface AiProviderDto {
   outputPricePerM: number | null
   supportsThinking: AiSupportsThinking
   thinkingProfile: AiThinkingProfileConfig
+  allowLocalGateway: boolean
   verified: boolean
   lastTestAt: number | null
   lastTestResult: AiTestConnectionResult | null
@@ -74,6 +76,7 @@ export interface SaveAiProviderInput {
   outputPricePerM?: number | null
   supportsThinking?: AiSupportsThinking
   thinkingProfile?: AiThinkingProfileConfig
+  allowLocalGateway?: boolean
 }
 
 export interface AiTestConnectionInput {
@@ -83,6 +86,7 @@ export interface AiTestConnectionInput {
   model?: string
   probeThinking?: boolean
   timeoutMs?: number
+  allowLocalGateway?: boolean
 }
 
 export interface AiListModelsInput {
@@ -91,6 +95,7 @@ export interface AiListModelsInput {
   apiKey?: string
   model?: string
   timeoutMs?: number
+  allowLocalGateway?: boolean
 }
 
 export interface AiListModelsResult {

@@ -123,7 +123,15 @@ export function validateProviderForm(
 
 export function buildProviderSaveInput(
   normalized: NonNullable<ProviderFormValidation['normalized']>,
-  options: { editingId?: string; existingModels?: string[]; enabled?: boolean; isDefault?: boolean; supportsThinking?: AiSupportsThinking; apiKeyChanged?: boolean } = {},
+  options: {
+    editingId?: string
+    existingModels?: string[]
+    enabled?: boolean
+    isDefault?: boolean
+    supportsThinking?: AiSupportsThinking
+    apiKeyChanged?: boolean
+    allowLocalGateway?: boolean
+  } = {},
 ): SaveAiProviderInput {
   const models = Array.from(new Set([...(options.existingModels ?? []), ...(normalized.model ? [normalized.model] : [])]))
   return {
@@ -138,6 +146,7 @@ export function buildProviderSaveInput(
     ...(options.enabled !== undefined ? { enabled: options.enabled } : {}),
     ...(options.isDefault !== undefined ? { isDefault: options.isDefault } : {}),
     ...(options.supportsThinking ? { supportsThinking: options.supportsThinking } : {}),
+    ...(options.allowLocalGateway !== undefined ? { allowLocalGateway: options.allowLocalGateway } : {}),
   }
 }
 
@@ -294,6 +303,7 @@ export function mapProviderDto(dto: AiProviderDto): Provider {
     defaultModel: dto.defaultModel ?? dto.models[0] ?? '',
     enabled: dto.enabled,
     isDefault: dto.isDefault,
+    allowLocalGateway: dto.allowLocalGateway,
     verified: dto.verified,
     thinking: thinkingToLabel(dto.supportsThinking),
     inputPrice: dto.inputPricePerM ?? undefined,

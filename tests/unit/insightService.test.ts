@@ -126,6 +126,7 @@ beforeEach(async () => {
   providers.saveProvider({
     name: 'InsightAI',
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    allowLocalGateway: true,
     apiKey: 'sk-test',
     models: ['insight-model'],
     defaultModel: 'insight-model',

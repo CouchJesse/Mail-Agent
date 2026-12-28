@@ -1,3 +1,5 @@
+import { createGuardedAiFetch, findOutboundPolicyError } from './outboundPolicy'
+
 export type AiErrorCategory =
   | 'auth'
   | 'config'
@@ -7,6 +9,7 @@ export type AiErrorCategory =
   | 'server'
   | 'cancelled'
   | 'parse'
+  | 'policy'
 
 export class AiError extends Error {
   readonly category: AiErrorCategory
@@ -76,6 +79,7 @@ export interface ChatUsageMeta {
 
 export interface ChatRequest {
   baseUrl: string
+  allowLocalGateway?: boolean
   apiKey?: string
   model: string
   messages: ChatMessage[]
@@ -262,7 +266,7 @@ function delayPromise(ms: number): Promise<void> {
 }
 
 export class AIGateway {
-  private readonly fetchImpl: typeof fetch
+  private readonly fetchImpl?: typeof fetch
   private readonly sleep: (ms: number) => Promise<void>
   private readonly retryDelaysMs: number[]
   private readonly defaultTimeouts: Required<ChatTimeoutOptions>
@@ -270,7 +274,7 @@ export class AIGateway {
   private readonly onUsage?: (event: GatewayUsageEvent) => void
 
   constructor(options: GatewayOptions = {}) {
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
+    this.fetchImpl = options.fetchImpl
     this.sleep = options.sleep ?? delayPromise
     this.retryDelaysMs = options.retryDelaysMs?.length ? options.retryDelaysMs : DEFAULT_RETRY_DELAYS
     this.defaultTimeouts = { ...DEFAULT_TIMEOUTS, ...options.defaultTimeouts }
@@ -481,7 +485,11 @@ export class AIGateway {
 
       let response: Response
       try {
-        response = await this.fetchImpl(url, {
+        const fetchImpl = createGuardedAiFetch({
+          allowLocalGateway: request.allowLocalGateway,
+          fetchImpl: this.fetchImpl,
+        })
+        response = await fetchImpl(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
@@ -489,6 +497,8 @@ export class AIGateway {
         })
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) throw classifyAbort()
+        const policyError = findOutboundPolicyError(error)
+        if (policyError) throw new AiError(policyError.message, { category: 'policy', retryable: false })
         throw this.toNetworkError(error, request)
       }
       if (connectTimer) {
@@ -644,6 +654,8 @@ export class AIGateway {
     } catch (error) {
       if (error instanceof AiError) throw error
       if (controller.signal.aborted || isAbortError(error)) throw classifyAbort()
+      const policyError = findOutboundPolicyError(error)
+      if (policyError) throw new AiError(policyError.message, { category: 'policy', retryable: false })
       throw this.toNetworkError(error, request)
     } finally {
       clearTimers()

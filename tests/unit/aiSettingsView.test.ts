@@ -114,6 +114,7 @@ describe('AI 配置表单校验', () => {
       editingId: 'p1',
       existingModels: ['deepseek-reasoner'],
       supportsThinking: 'yes',
+      allowLocalGateway: true,
     })
     expect(input).toMatchObject({
       id: 'p1',
@@ -125,6 +126,7 @@ describe('AI 配置表单校验', () => {
       inputPricePerM: 2,
       outputPricePerM: 8,
       supportsThinking: 'yes',
+      allowLocalGateway: true,
     })
     const noKey = buildProviderSaveInput({ ...normalized, apiKey: undefined }, { editingId: 'p1' })
     expect('apiKey' in noKey).toBe(false)
@@ -256,6 +258,7 @@ describe('任务路由思考与 DTO 映射', () => {
       outputPricePerM: 8,
       supportsThinking: 'yes',
       thinkingProfile: {},
+      allowLocalGateway: false,
       verified: false,
       lastTestAt: null,
       lastTestResult: null,

@@ -69,6 +69,7 @@ function writeSse(res: http.ServerResponse, chunks: string[], end = true): void 
 function baseRequest(overrides: Partial<ChatRequest> = {}): ChatRequest {
   return {
     baseUrl: 'http://127.0.0.1:1/v1',
+    allowLocalGateway: true,
     apiKey: 'test-key',
     model: 'mock-model',
     messages: [{ role: 'user', content: '你好' }],

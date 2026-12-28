@@ -561,6 +561,7 @@ const aiProviderSaveSchema = z.object({
   inputPricePerM: z.number().nullable().optional(),
   outputPricePerM: z.number().nullable().optional(),
   supportsThinking: z.enum(['yes', 'no', 'unknown']).optional(),
+  allowLocalGateway: z.boolean().optional(),
   thinkingProfile: z
     .record(z.string(), z.unknown())
     .refine((value) => {
@@ -582,6 +583,7 @@ const aiTestSchema = z.object({
   model: z.string().max(200).optional(),
   probeThinking: z.boolean().optional(),
   timeoutMs: z.number().int().min(1).max(120000).optional(),
+  allowLocalGateway: z.boolean().optional(),
 })
 
 const aiModelsSchema = z.object({
@@ -590,6 +592,7 @@ const aiModelsSchema = z.object({
   apiKey: z.string().max(4096).optional(),
   model: z.string().max(200).optional(),
   timeoutMs: z.number().int().min(1).max(120000).optional(),
+  allowLocalGateway: z.boolean().optional(),
 })
 
 const aiRouteSetSchema = z.object({

@@ -214,6 +214,7 @@ export interface Provider {
   defaultModel: string
   enabled: boolean
   isDefault?: boolean
+  allowLocalGateway: boolean
   verified: boolean
   thinking: '自动探测' | '支持' | '不支持'
   inputPrice?: number
@@ -946,6 +947,7 @@ export const providers: Provider[] = [
     defaultModel: 'deepseek-chat',
     enabled: true,
     isDefault: true,
+    allowLocalGateway: false,
     verified: true,
     thinking: '支持',
     inputPrice: 2,
@@ -960,6 +962,7 @@ export const providers: Provider[] = [
     models: ['gpt-4o-mini', 'gpt-4o'],
     defaultModel: 'gpt-4o-mini',
     enabled: true,
+    allowLocalGateway: false,
     verified: true,
     thinking: '自动探测',
     inputPrice: 1.1,
@@ -974,6 +977,7 @@ export const providers: Provider[] = [
     models: ['qwen2.5'],
     defaultModel: 'qwen2.5',
     enabled: false,
+    allowLocalGateway: true,
     verified: false,
     thinking: '不支持',
   },
