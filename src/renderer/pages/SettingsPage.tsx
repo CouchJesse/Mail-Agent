@@ -1636,12 +1636,12 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">日志与诊断</CardTitle>
                       <CardDescription className="text-xs">
-                        日志与诊断功能尚未提供（开发中）。当前版本不会生成或导出日志文件，也不会显示成功提示。
+                        同步与回写链路会在本机生成按天滚动的排查日志并自动保留 7 天；诊断包导出与日志清理入口尚未提供。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-3">
                       <div className="divide-y">
-                        <SettingRow title="日志保留时长" description="功能开发中，尚无自动轮转或自动清理">
+                        <SettingRow title="日志保留时长" description="当前固定保留 7 天，跨天写入时自动清理过期日志">
                           <Select defaultValue="7" disabled>
                             <SelectTrigger size="sm" className="w-24">
                               <SelectValue />
@@ -1655,9 +1655,9 @@ export function SettingsPage() {
                             </SelectContent>
                           </Select>
                         </SettingRow>
-                        <SettingRow title="日志内容" description="功能开发中；排查信息输出到系统控制台">
+                        <SettingRow title="日志内容" description="账号与消息标识、同步/回写错误摘要；不写入邮件正文、密码、令牌或 API Key">
                           <Badge variant="outline" className="text-[10px]">
-                            开发中
+                            已启用
                           </Badge>
                         </SettingRow>
                       </div>
@@ -1676,9 +1676,9 @@ export function SettingsPage() {
                       </div>
                       <Alert>
                         <TriangleAlertIcon />
-                        <AlertTitle>日志与诊断能力尚未提供</AlertTitle>
+                        <AlertTitle>日志已按天保留 7 天，其余诊断能力尚未提供</AlertTitle>
                         <AlertDescription>
-                          当前版本未实现日志轮转、诊断包导出与日志清理，界面入口已禁用。
+                          当前版本未实现诊断包导出与手动日志清理，界面入口保持禁用；日志目录可在退出应用后手动查看。
                         </AlertDescription>
                       </Alert>
                     </CardContent>
@@ -1888,10 +1888,10 @@ export function SettingsPage() {
                       <CardTitle className="text-sm">开源许可与存储位置</CardTitle>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-2 text-xs text-muted-foreground">
-                      <p>Mail Agent 1.0.0 采用 MIT 许可；第三方组件许可见 THIRD_PARTY_NOTICES。</p>
+                      <p>Mail Agent {desktopInfo?.version ?? '—'} 采用 MIT 许可；第三方组件许可见 THIRD_PARTY_NOTICES。</p>
                       <p className="font-mono">本地数据目录：%APPDATA%\MailAgent\</p>
                       <p>邮件数据库除凭据外为明文存储，依赖 Windows 账户与磁盘保护。</p>
-                      <p>日志轮转与保留期功能尚未提供（开发中）。</p>
+                      <p>同步与回写日志按天保存并自动保留 7 天；诊断包导出与手动清理尚未提供。</p>
                       <Button
                         variant="outline"
                         size="sm"

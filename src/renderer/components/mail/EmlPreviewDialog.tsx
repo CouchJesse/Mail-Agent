@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -10,8 +10,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { invoke, subscribeEmlOpen } from '@/lib/ipc'
-import { sanitizeMailHtml } from '@/lib/sanitize'
 import type { EmlOpenPayload } from '../../../shared/ipcContracts'
+import { MailHtmlView } from './MailHtmlView'
 
 function toPayload(value: unknown): EmlOpenPayload | null {
   if (!value || typeof value !== 'object') return null
@@ -54,7 +54,6 @@ export function EmlPreviewDialog() {
     }
   }, [])
 
-  const safeHtml = useMemo(() => (payload?.html ? sanitizeMailHtml(payload.html) : ''), [payload])
   const meta = [payload?.from ? `发件人：${payload.from}` : '', payload?.to ? `收件人：${payload.to}` : '', payload?.dateText ?? '']
     .filter(Boolean)
     .join(' · ')
@@ -70,11 +69,11 @@ export function EmlPreviewDialog() {
           {payload?.truncated && (
             <p className="text-xs text-warning">内容较长，已截断展示；完整内容请用其它邮件客户端打开。</p>
           )}
-          {safeHtml ? (
-            <div
+          {payload?.html ? (
+            <MailHtmlView
+              html={payload.html}
+              allowRemote={false}
               className="mail-body text-sm leading-relaxed [&_img]:max-w-full [&_table]:max-w-full"
-              // 已通过 sanitizeMailHtml 清理脚本、iframe、事件属性与外链协议
-              dangerouslySetInnerHTML={{ __html: safeHtml }}
             />
           ) : (
             <pre className="text-sm whitespace-pre-wrap break-words font-[inherit]">{payload?.text || '（此邮件没有可展示的正文）'}</pre>

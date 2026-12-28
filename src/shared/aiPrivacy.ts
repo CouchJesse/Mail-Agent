@@ -1,4 +1,4 @@
-export const AI_PRIVACY_NOTICE_VERSION = '2026.12.28-r1'
+export const AI_PRIVACY_NOTICE_VERSION = '2026.12.28-r2'
 
 export interface AiPrivacySection {
   id: string
@@ -39,7 +39,7 @@ export const AI_PRIVACY_NOTICE: AiPrivacyNotice = {
     {
       id: 'local',
       title: '1. 数据存放位置与内容',
-      body: '邮件、附件缓存、AI 摘要、标签、全文与向量索引保存在本机 %APPDATA%/MailAgent 目录下的 SQLite 数据库与缓存文件中。邮箱密码、OAuth 令牌与 API Key 仅加密保存在 Windows 凭据保护区域（DPAPI）中，数据库只保存引用标识与后四位。除凭据外，本地邮件正文、主题、地址与索引当前以明文形式存储，依赖 Windows 账户权限与磁盘保护（建议为系统账户设置强密码并启用 BitLocker 等磁盘加密）。当前版本尚未提供运行日志自动轮转与保留期清理、诊断包导出、本地备份与恢复能力，界面相关入口已标注为开发中且不会显示成功结果。',
+      body: '邮件、附件缓存、AI 摘要、标签、全文与向量索引保存在本机 %APPDATA%/MailAgent 目录下的 SQLite 数据库与缓存文件中。邮箱密码、OAuth 令牌与 API Key 仅加密保存在 Windows 凭据保护区域（DPAPI）中，数据库只保存引用标识与后四位。除凭据外，本地邮件正文、主题、地址与索引当前以明文形式存储，依赖 Windows 账户权限与磁盘保护（建议为系统账户设置强密码并启用 BitLocker 等磁盘加密）。同步与回写链路会按天在本机 %APPDATA%/MailAgent/logs 生成排查日志并自动保留 7 天，日志字段包含账号标识、消息标识与服务器错误摘要，不写入邮件正文、密码、OAuth 令牌或 API Key。当前版本尚未提供诊断包导出、本地备份与恢复能力，界面相关入口已标注为开发中且不会显示成功结果。',
     },
     {
       id: 'outbound',
@@ -54,7 +54,7 @@ export const AI_PRIVACY_NOTICE: AiPrivacyNotice = {
     {
       id: 'deletion',
       title: '4. 数据删除方式',
-      body: '当前版本已实现的数据清理包括：关闭「分析附件内容」后会立即清理已缓存的附件提取文本并删除对应全文索引；删除 AI 服务配置时会同步清除对应的本地 API Key 凭据引用。清除全部本地数据与凭据、清理全部凭据、日志清理、备份与诊断包导出等一键式能力尚未提供（界面入口已禁用并标注开发中），不会执行删除也不会显示成功提示。如需彻底清除本地数据，可退出应用后手动删除 %APPDATA%/MailAgent 目录（操作不可恢复）。',
+      body: '当前版本已实现的数据清理包括：关闭「分析附件内容」后会立即清理已缓存的附件提取文本并删除对应全文索引；删除 AI 服务配置时会同步清除对应的本地 API Key 凭据引用；同步日志超过 7 天后会自动清理。清除全部本地数据与凭据、清理全部凭据、手动日志清理、备份与诊断包导出等一键式能力尚未提供（界面入口已禁用并标注开发中），不会执行删除也不会显示成功提示。如需彻底清除本地数据，可退出应用后手动删除 %APPDATA%/MailAgent 目录（操作不可恢复）。',
     },
   ],
 }

@@ -48,23 +48,36 @@ function prune(dir: string, nowMs: number): void {
 export function createFileSyncLog(dir: string, options: { now?: () => number } = {}): SyncLogWriter {
   const now = options.now ?? Date.now
   let prepared = false
-  const prepare = (): void => {
-    if (prepared) return
-    prepared = true
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-      prune(dir, now())
-    } catch {
-      // 日志目录不可用时静默降级，不影响同步主流程
+  let lastPruneDay = ''
+  const prepare = (current: number): boolean => {
+    if (!prepared) {
+      try {
+        fs.mkdirSync(dir, { recursive: true })
+        prepared = true
+      } catch {
+        // 日志目录不可用时静默降级，不影响同步主流程
+        return false
+      }
     }
+    const day = dayStamp(current)
+    if (day === lastPruneDay) return true
+    lastPruneDay = day
+    try {
+      prune(dir, current)
+    } catch {
+      // 清理失败不阻断写入，下一次写入时重试
+      lastPruneDay = ''
+    }
+    return true
   }
   return (entry) => {
-    prepare()
+    const current = now()
+    if (!prepare(current)) return
     try {
       const detail = sanitize(entry.detail)
       const suffix = detail ? ` detail=${JSON.stringify(detail)}` : ''
-      const line = `${new Date(now()).toISOString()} [${entry.scope}] account=${entry.accountId} ${entry.message}${suffix}\n`
-      fs.appendFileSync(path.join(dir, `sync-${dayStamp(now())}.log`), line, 'utf8')
+      const line = `${new Date(current).toISOString()} [${entry.scope}] account=${entry.accountId} ${entry.message}${suffix}\n`
+      fs.appendFileSync(path.join(dir, `sync-${dayStamp(current)}.log`), line, 'utf8')
     } catch {
       // 写日志失败不阻断同步
     }

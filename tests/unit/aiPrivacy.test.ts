@@ -86,8 +86,11 @@ describe('隐私说明内容与版本', () => {
     expect(text).toContain('明文形式存储')
     expect(text).toContain('尚未提供')
     expect(text).toContain('关闭「分析附件内容」后')
-    // 不得再承诺尚未实现的日志轮转、备份包与一键清除能力
-    expect(text).not.toContain('按天轮转保留 7 天')
+    expect(text).toContain('自动保留 7 天')
+    expect(text).toContain('不写入邮件正文、密码、OAuth 令牌或 API Key')
+    // 不得把已实现的自动保留说成尚未提供，也不得承诺尚未实现的一键清除与备份能力
+    expect(text).not.toContain('尚未提供运行日志自动轮转')
+    expect(text).toContain('清除全部本地数据与凭据')
     expect(text).not.toContain('备份包与诊断包不包含')
     expect(text).not.toContain('清除全部凭据或清除全部本地数据与凭据（需二次确认，不可恢复）')
     const labels = AI_PRIVACY_NOTICE.redactionExamples.map((item) => item.label)

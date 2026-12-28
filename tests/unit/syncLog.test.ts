@@ -46,6 +46,20 @@ describe('SyncLog', () => {
     expect(fs.existsSync(current)).toBe(true)
   })
 
+  it('进程长期运行跨天后也会清理过期日志', () => {
+    let current = new Date(2026, 11, 25, 12, 0, 0).getTime()
+    const log = createFileSyncLog(dir, { now: () => current })
+    log({ scope: 'sync', accountId: 'a1', message: '第一天同步' })
+    const stale = path.join(dir, 'sync-20261217.log')
+    fs.writeFileSync(stale, 'old\n', 'utf8')
+
+    current = new Date(2026, 11, 27, 12, 0, 0).getTime()
+    log({ scope: 'sync', accountId: 'a1', message: '跨天后同步' })
+
+    expect(fs.existsSync(stale)).toBe(false)
+    expect(fs.existsSync(path.join(dir, 'sync-20261227.log'))).toBe(true)
+  })
+
   it('日志目录不可写时不影响主流程', () => {
     const log = createFileSyncLog(path.join(dir, 'nested', 'logs'), { now: () => Date.now() })
     expect(() => log({ scope: 'flush', accountId: 'a1', message: 'ok' })).not.toThrow()
