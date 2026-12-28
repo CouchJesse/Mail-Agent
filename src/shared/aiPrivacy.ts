@@ -1,4 +1,4 @@
-export const AI_PRIVACY_NOTICE_VERSION = '2026.12.23-r2'
+export const AI_PRIVACY_NOTICE_VERSION = '2026.12.28-r1'
 
 export interface AiPrivacySection {
   id: string
@@ -24,11 +24,11 @@ export interface AiPrivacyNotice {
 
 export const AI_PRIVACY_NOTICE: AiPrivacyNotice = {
   version: AI_PRIVACY_NOTICE_VERSION,
-  updatedAt: '2026-12-23',
+  updatedAt: '2026-12-28',
   title: '数据与隐私说明',
   summary: '首次启用 AI 前需阅读并确认；之后可随时从「AI 服务」或「隐私与安全」回看。',
   outboundScope:
-    'AI 请求仅发送至你在「AI 服务与任务路由」中配置的模型服务方 Base URL（如 OpenAI、DeepSeek 或自建/本地网关），不向其他第三方地址发送数据，也不发送邮箱账号、密码、OAuth 令牌或 API Key。',
+    'AI 请求仅发送至你在「AI 服务与任务路由」中配置的模型服务方 Base URL（如 OpenAI、DeepSeek 或自建/本地网关），不向其他第三方地址发送数据。请求内容不包含邮箱账号、密码、OAuth 令牌或 API Key；已保存的 API Key 仅作为鉴权头发送至你所配置的模型服务方。',
   redactionExamples: [
     { label: '手机号', raw: '13800138000', placeholder: '【手机号_1】' },
     { label: '身份证', raw: '110101199001011234', placeholder: '【身份证_1】' },

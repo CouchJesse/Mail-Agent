@@ -652,6 +652,19 @@ const agentConfirmSchema = z.object({
 })
 const agentActionIdSchema = z.object({ actionId: z.string().min(1).max(200) })
 
+function boundedJsonRecord(maxBytes: number) {
+  return z.record(z.string(), z.unknown()).refine(
+    (value) => {
+      try {
+        return Buffer.byteLength(JSON.stringify(value), 'utf8') <= maxBytes
+      } catch {
+        return false
+      }
+    },
+    `JSON 数据超过 ${maxBytes} 字节上限`,
+  )
+}
+
 const insightsListSchema = z.object({
   sessionId: z.string().min(1).max(200).nullish(),
   reportId: z.string().min(1).max(200).nullish(),
@@ -661,7 +674,7 @@ const insightsListSchema = z.object({
 const insightActionSchema = z.object({
   insightId: z.string().min(1).max(200),
   action: z.enum(['create_todo', 'draft', 'rule_draft', 'ignore', 'useful', 'useless', 'confirm_todo']),
-  payload: z.record(z.string(), z.unknown()).optional(),
+  payload: boundedJsonRecord(256 * 1024).optional(),
   confirm: z.boolean().optional(),
 })
 
@@ -674,7 +687,7 @@ const aggregateQuerySchema = z.object({
   byDomain: z.boolean().optional(),
   includeModel: z.boolean().optional(),
 })
-const aggregateExportSchema = z.object({ result: z.record(z.string(), z.unknown()) })
+const aggregateExportSchema = z.object({ result: boundedJsonRecord(4 * 1024 * 1024) })
 const topicCreateSchema = z.object({
   title: z.string().min(1).max(200),
   threadId: z.string().min(1).max(200).optional(),
@@ -1064,7 +1077,11 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   const pendingOps = deps.pendingOps ?? new PendingOpsServiceImpl(db, write, { now })
   const usage = deps.usage ?? new UsageService(db, { now })
   const extractor = new AttachmentExtractService(db, { now })
-  const ai = deps.ai ?? (deps.vault ? new ProviderService(db, { vault: deps.vault, now, usage }) : undefined)
+  const ai =
+    deps.ai ??
+    (deps.vault
+      ? new ProviderService(db, { vault: deps.vault, now, usage, privacyEnforced: true })
+      : undefined)
   const searchService = deps.search ?? new SearchService(db)
   const semanticService =
     deps.semantic ??
@@ -4351,8 +4368,8 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const parsed = parsePayload(
         z.object({
           count: z.number().int().min(1).optional(),
-          from: z.string().optional(),
-          subject: z.string().optional(),
+          from: z.string().max(500).optional(),
+          subject: z.string().max(2000).optional(),
         }),
         payload ?? {},
       )

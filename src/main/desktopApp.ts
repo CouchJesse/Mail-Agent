@@ -42,7 +42,8 @@ import { withSecurityHeaders } from './protocolSecurity'
 import { buildPrintHtml } from './printHtml'
 
 const APP_NAME = 'Mail Agent'
-const devServerUrl = process.env.VITE_DEV_SERVER_URL ?? ''
+// 打包应用必须忽略环境变量中的开发服务器地址，避免被引导到非受信来源加载界面。
+const devServerUrl = app.isPackaged ? '' : process.env.VITE_DEV_SERVER_URL ?? ''
 const ROOT_DIR = path.resolve(__dirname, '..', '..')
 const DIST_DIR = path.join(ROOT_DIR, 'dist')
 const PRELOAD = path.join(__dirname, '..', 'preload', 'index.cjs')

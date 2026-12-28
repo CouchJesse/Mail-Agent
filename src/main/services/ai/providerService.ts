@@ -47,7 +47,12 @@ const THINKING_PROFILE_IDS: AiThinkingProfileId[] = ['openai', 'qwen', 'deepseek
 const SUPPORTS_THINKING_VALUES: AiSupportsThinking[] = ['yes', 'no', 'unknown']
 const DEFAULT_TEST_TIMEOUT_MS = 10_000
 
-export type ProviderServiceErrorCode = 'validation' | 'not_found' | 'vault_unavailable' | 'no_provider'
+export type ProviderServiceErrorCode =
+  | 'validation'
+  | 'not_found'
+  | 'vault_unavailable'
+  | 'no_provider'
+  | 'privacy_required'
 
 export class ProviderServiceError extends Error {
   readonly code: ProviderServiceErrorCode
@@ -104,6 +109,8 @@ export interface ProviderServiceOptions {
   usage?: UsageService
   fetchImpl?: typeof fetch
   testTimeoutMs?: number
+  // 生产装配开启：隐私说明版本变化后，旧的确认不能继续调用或配置 AI。
+  privacyEnforced?: boolean
 }
 
 export interface ResolveChatTargetInput {
@@ -268,10 +275,12 @@ export class ProviderService {
   readonly usage?: UsageService
   private readonly fetchImpl: typeof fetch
   private readonly testTimeoutMs: number
+  private readonly privacyEnforced: boolean
 
   constructor(private readonly db: Database.Database, options: ProviderServiceOptions = {}) {
     this.vault = options.vault
     this.now = options.now ?? Date.now
+    this.privacyEnforced = options.privacyEnforced === true
     const usage = options.usage
     this.usage = usage
     this.gateway =
@@ -297,6 +306,7 @@ export class ProviderService {
   }
 
   saveProvider(input: SaveAiProviderInput): AiProviderDto {
+    this.assertPrivacyAccepted()
     const name = String(input?.name ?? '').trim()
     if (name.length < 1 || name.length > 30) throw validationError('配置名称需为 1–30 个字符')
     const baseUrl = normalizeBaseUrl(String(input?.baseUrl ?? ''))
@@ -478,6 +488,7 @@ export class ProviderService {
   }
 
   async testProviderConnection(input: AiTestConnectionInput): Promise<AiTestConnectionResult> {
+    this.assertPrivacyAccepted()
     const providerRow = input.providerId ? this.getRow(input.providerId) : undefined
     if (input.providerId && !providerRow) throw new ProviderServiceError('not_found', '配置不存在')
     const baseUrl = normalizeBaseUrl(input.baseUrl ?? providerRow?.base_url ?? '')
@@ -631,6 +642,7 @@ export class ProviderService {
   }
 
   async listProviderModels(input: AiListModelsInput): Promise<AiListModelsResult> {
+    this.assertPrivacyAccepted()
     const providerRow = input.providerId ? this.getRow(input.providerId) : undefined
     if (input.providerId && !providerRow) throw new ProviderServiceError('not_found', '配置不存在')
     const baseUrl = normalizeBaseUrl(input.baseUrl ?? providerRow?.base_url ?? '')
@@ -907,6 +919,7 @@ export class ProviderService {
         '').trim()
     if (!model) throw validationError('未指定可用的模型，请先在配置中添加模型')
 
+    this.assertPrivacyAccepted()
     const apiKey = this.resolveApiKey(undefined, selected)
     const global = this.getGlobalThinking()
     const routeThinking = {
@@ -973,6 +986,15 @@ export class ProviderService {
       privacyAcceptedAt: settings.privacyAcceptedAt,
       privacyNoticeVersion: settings.privacyNoticeVersion,
     })
+  }
+
+  private assertPrivacyAccepted(): void {
+    if (this.privacyEnforced && !this.isPrivacyAccepted()) {
+      throw new ProviderServiceError(
+        'privacy_required',
+        '请先阅读并确认当前版本的数据与隐私说明后再使用 AI 服务',
+      )
+    }
   }
 
   setAiSetting(

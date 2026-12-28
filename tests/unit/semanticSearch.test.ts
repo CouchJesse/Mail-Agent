@@ -592,6 +592,7 @@ describe('SemanticSearchService 缓存、重排与 IPC 接入', () => {
 
   it('IPC：search:semantic 与 search:query mode=semantic 返回 fallback/intent/cacheHit', async () => {
     configureProvider()
+    providers.setAiSetting('privacyAccepted', true)
     addMessage('ipc-1', '报价单 IPC', '请查收报价单')
     search.rebuildFts()
     responder = (_body, res) => replyText(res, intentJson({ keywords: ['报价单'] }))
