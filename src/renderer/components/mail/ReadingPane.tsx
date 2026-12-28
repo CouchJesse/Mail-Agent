@@ -81,10 +81,10 @@ import {
 } from '@/lib/sanitize'
 import { buildSidebarLabels, resolveFolderRole, sortSidebarFolders } from '@/lib/mailView'
 import type { Email } from '@/lib/mock-data'
-import { prototypeMock } from '@/lib/prototypeMock'
 import { mapMessageDto, useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { cn } from '@/lib/utils'
+import type { CalendarDto, IcsEventInfo, IcsParseResult } from '../../../shared/p6Contracts'
 
 type ReadingAttachment = Email['attachments'][number]
 
@@ -94,69 +94,132 @@ type AttachmentPreviewState =
   | { attachment: ReadingAttachment; status: 'image'; dataUrl: string }
   | { attachment: ReadingAttachment; status: 'text'; text: string; truncated: boolean; extracted?: boolean }
 
+function formatInviteTime(event: IcsEventInfo): string {
+  const start = new Date(event.startAt)
+  const end = new Date(event.endAt)
+  if (event.allDay) return `${start.toLocaleDateString('zh-CN')} 全天`
+  const format = (date: Date) =>
+    date.toLocaleString('zh-CN', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+  return `${format(start)} – ${format(end)}`
+}
+
 function JoinMeetingDialog({
   open,
   onOpenChange,
-  summary,
+  preview,
+  icsText,
+  sourceMessageId,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  summary: string
+  preview: IcsParseResult | null
+  icsText: string
+  sourceMessageId: string | null
 }) {
-  const [calendar, setCalendar] = useState('work')
-  const [reminder, setReminder] = useState('15')
+  const [calendars, setCalendars] = useState<CalendarDto[]>([])
+  const [calendarId, setCalendarId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const primary = preview?.events.find((event) => !event.cancelled) ?? preview?.events[0]
+  const attendees = primary?.attendees ?? []
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void invoke('calendar:list', {})
+      .then((response) => {
+        if (cancelled || !response.ok) {
+          if (!cancelled && !response.ok) toast.error(response.message ?? '加载日历失败')
+          return
+        }
+        setCalendars(response.calendars)
+        setCalendarId((previous) => {
+          if (response.calendars.some((calendar) => calendar.id === previous)) return previous
+          return (
+            response.calendars.find((calendar) => calendar.isDefault)?.id ??
+            response.calendars[0]?.id ??
+            ''
+          )
+        })
+      })
+      .catch(() => {
+        if (!cancelled) toast.error('加载日历失败')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
+  async function applyInvite() {
+    if (!icsText || !calendarId) {
+      toast.error('请选择目标日历')
+      return
+    }
+    setBusy(true)
+    try {
+      const response = await invoke('calendar:icsApply', {
+        icsText,
+        calendarId,
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+      })
+      if (!response.ok) {
+        toast.error(response.message ?? '加入日历失败')
+        return
+      }
+      toast.success(response.result.message)
+      onOpenChange(false)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '加入日历失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>加入日历</DialogTitle>
-          <DialogDescription>{summary || '将来源邮件的日历邀请加入本地日历'}</DialogDescription>
+          <DialogDescription>
+            {primary
+              ? `${primary.summary} · ${formatInviteTime(primary)}${attendees.length > 0 ? ` · 参与人：${attendees.slice(0, 3).join('、')}${attendees.length > 3 ? ' 等' : ''}` : ''}`
+              : '将来源邮件的日历邀请加入本地日历'}
+          </DialogDescription>
         </DialogHeader>
         <FieldGroup>
           <Field>
             <FieldLabel>目标日历</FieldLabel>
-            <Select value={calendar} onValueChange={setCalendar}>
+            <Select value={calendarId} onValueChange={setCalendarId} disabled={calendars.length === 0}>
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="work">工作</SelectItem>
-                  <SelectItem value="mine">我的日历</SelectItem>
+                  {calendars.map((calendar) => (
+                    <SelectItem key={calendar.id} value={calendar.id}>
+                      {calendar.name}
+                    </SelectItem>
+                  ))}
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {calendars.length === 0 && (
+              <p className="text-xs text-muted-foreground">请先在日历页创建或加载日历。</p>
+            )}
           </Field>
-          <Field>
-            <FieldLabel>提醒时间</FieldLabel>
-            <Select value={reminder} onValueChange={setReminder}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="0">不提醒</SelectItem>
-                  <SelectItem value="5">提前 5 分钟</SelectItem>
-                  <SelectItem value="15">提前 15 分钟</SelectItem>
-                  <SelectItem value="30">提前 30 分钟</SelectItem>
-                  <SelectItem value="60">提前 1 小时</SelectItem>
-                  <SelectItem value="1440">提前 1 天</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
+          <p className="text-xs text-muted-foreground">提醒时间沿用 ICS 邀请中的设置；加入前请核对日程详情。</p>
         </FieldGroup>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button
-            onClick={() => {
-              onOpenChange(false)
-              toast.success('已加入日历，并关联来源邮件')
-            }}
-          >
-            确认加入
+          <Button onClick={() => void applyInvite()} disabled={busy || !calendarId}>
+            {busy ? '加入中…' : '确认加入'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -187,10 +250,19 @@ export function ReadingPane({
   const patchEmailLocal = useMailStore((state) => state.patchEmailLocal)
   const aiConfigured = useSettingsStore((state) => state.aiConfigured)
   const [meetingOpen, setMeetingOpen] = useState(false)
+  const [icsPreview, setIcsPreview] = useState<IcsParseResult | null>(null)
+  const [icsText, setIcsText] = useState('')
+  const [icsLoading, setIcsLoading] = useState(false)
   const [imagesAllowed, setImagesAllowed] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [quoteOpen, setQuoteOpen] = useState(false)
   const [starred, setStarred] = useState(email.starred)
+
+  useEffect(() => {
+    setMeetingOpen(false)
+    setIcsPreview(null)
+    setIcsText('')
+  }, [email.id])
   const [selectedLabels, setSelectedLabels] = useState<string[]>(
     email.labels.map((l) => l.name)
   )
@@ -322,6 +394,40 @@ export function ReadingPane({
       return { ok: true, attachment: res.attachment }
     } catch (error) {
       return { ok: false, message: error instanceof Error ? `获取附件失败：${error.message}` : '获取附件失败，请稍后重试' }
+    }
+  }
+
+  async function openIcsInvite() {
+    if (!icsAttachment || icsLoading) return
+    setIcsLoading(true)
+    try {
+      const fetched = await fetchAttachment(icsAttachment)
+      if (!fetched.ok) {
+        toast.error(fetched.message)
+        return
+      }
+      const bytes = base64ToBytes(fetched.attachment.contentBase64)
+      if (bytes.length > 1_000_000) {
+        toast.error('日历邀请文件超过 1MB，无法解析，请下载后查看')
+        return
+      }
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+      const preview = await invoke('calendar:icsPreview', { icsText: text })
+      if (!preview.ok) {
+        toast.error(preview.message ?? '解析日历邀请失败')
+        return
+      }
+      if (preview.events.length === 0) {
+        toast.info('未在日历邀请中找到日程')
+        return
+      }
+      setIcsText(text)
+      setIcsPreview(preview)
+      setMeetingOpen(true)
+    } catch (error) {
+      toast.error(error instanceof Error ? `解析日历邀请失败：${error.message}` : '解析日历邀请失败')
+    } finally {
+      setIcsLoading(false)
     }
   }
 
@@ -793,16 +899,20 @@ export function ReadingPane({
             </Collapsible>
           )}
 
-          {icsAttachment && prototypeMock.icsInvite.title && (
+          {icsAttachment && source === 'live' && (
             <Alert className="bg-accent/40">
               <CalendarDaysIcon />
-              <AlertTitle>{prototypeMock.icsInvite.title}</AlertTitle>
+              <AlertTitle>检测到日历邀请</AlertTitle>
               <AlertDescription>
-                {prototypeMock.icsInvite.schedule} · 参与人：{prototypeMock.icsInvite.attendees}
+                {icsAttachment.name} · 点击“解析邀请”后核对日程并选择目标日历
               </AlertDescription>
               <AlertAction>
-                <Button size="xs" onClick={() => setMeetingOpen(true)}>
-                  加入日历
+                <Button
+                  size="xs"
+                  disabled={icsLoading}
+                  onClick={() => void openIcsInvite()}
+                >
+                  {icsLoading ? '解析中…' : '解析邀请'}
                 </Button>
               </AlertAction>
             </Alert>
@@ -1049,7 +1159,9 @@ export function ReadingPane({
       <JoinMeetingDialog
         open={meetingOpen}
         onOpenChange={setMeetingOpen}
-        summary={prototypeMock.icsInvite.summary}
+        preview={icsPreview}
+        icsText={icsText}
+        sourceMessageId={source === 'live' ? email.id : null}
       />
     </div>
   )
