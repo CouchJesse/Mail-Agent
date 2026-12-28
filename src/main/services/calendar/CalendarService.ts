@@ -409,6 +409,10 @@ export class CalendarService {
         : undefined
       if (method === 'CANCEL' || event.cancelled) {
         if (existing) {
+          if (event.sequence <= existing.ics_sequence) {
+            skipped += 1
+            continue
+          }
           this.db.prepare('DELETE FROM calendar_events WHERE id = ?').run(existing.id)
           cancelled += 1
         } else {

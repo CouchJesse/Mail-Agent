@@ -226,6 +226,15 @@ describe('CalendarService ICS 邀请与提醒', () => {
       'DTEND;TZID=Asia/Shanghai:20261223T110000',
       'END:VEVENT',
     ]).replace('METHOD:REQUEST', 'METHOD:CANCEL')
+    const staleCancelText = cancelText.replace('SEQUENCE:3', 'SEQUENCE:1')
+    expect(service.applyIcs({ icsText: staleCancelText })).toMatchObject({
+      added: 0,
+      updated: 0,
+      cancelled: 0,
+      skipped: 1,
+    })
+    expect(service.listRange({ from: local(2026, 12, 23), to: local(2026, 12, 23, 23) })).toHaveLength(1)
+
     const cancelled = service.applyIcs({ icsText: cancelText })
     expect(cancelled).toMatchObject({ added: 0, updated: 0, cancelled: 1, skipped: 0 })
     expect(cancelled.message).toContain('取消')
