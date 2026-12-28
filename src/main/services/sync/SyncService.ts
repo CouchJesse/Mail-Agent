@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { classifyConnectError } from '../../../shared/errors'
-import type { RemoteEnvelope, RemoteFolder } from '../../adapters/imap/ImapAdapter'
+import type { MessageFlags, RemoteEnvelope, RemoteFolder } from '../../adapters/imap/ImapAdapter'
 import type { MailWriteService } from '../data-access/MailWriteService'
 import { backoffDelay } from './Backoff'
 import { refreshThread, resolveThread } from './ThreadResolver'
@@ -19,6 +19,10 @@ export interface SyncAdapterLike {
   fetchSeenStates?(folder: string, uids: number[]): Promise<Map<number, boolean>>
   // 可选：按 UID 回填更早的信封（历史邮件后台补齐）
   fetchOlder?(folder: string, beforeUid: number, limit: number): Promise<RemoteEnvelope[]>
+  // 可选：读取本地已入库 UID 的完整远端 flags（已读/星标/回复/删除等），用于远端变更对账
+  fetchFlagStates?(folder: string, uids: number[]): Promise<Map<number, MessageFlags>>
+  // 可选：按 Message-ID 在指定目录反查 UID；null 表示服务端/客户端不支持搜索
+  searchMessageId?(folder: string, messageId: string): Promise<number[] | null>
 }
 
 export interface SyncServiceOptions {
@@ -41,12 +45,43 @@ export interface FolderSyncResult {
   resynced: boolean
   // 本次同步按服务端状态纠正为已读的邮件数
   reconciled?: number
+  // 本轮增量对账发现并迁移/移除的远端缺失邮件数
+  remoteMoved?: number
+  remoteRemoved?: number
   error?: string
 }
 
 const MAX_ATTEMPTS = 5
 
 interface FolderRow { id: string; remote_path: string; role: string; uidvalidity: number | null; last_uid: number; last_synced_at: number | null }
+
+interface ReconcileFolderRow {
+  id: string
+  remote_path: string
+  role: string
+  uidvalidity: number | null
+}
+
+interface RemoteFolderRow {
+  id: string
+  remote_path: string
+}
+
+interface ReconcileMessageRow {
+  id: string
+  uid: number
+  flags: string
+  message_id: string | null
+  thread_id: string
+}
+
+interface RemoteReconcileStats {
+  flags: number
+  moved: number
+  removed: number
+}
+
+const RECONCILED_FLAG_KEYS = ['seen', 'flagged', 'answered', 'draft', 'deleted', 'forwarded'] as const
 
 export class SyncService {
   private readonly now: () => number
@@ -96,12 +131,26 @@ export class SyncService {
       return []
     }
     this.ensureFolders(accountId, remoteFolders)
+    // 先按已有本地入库的 UID 对账远端 flags / 删除 / 移动，再拉新邮件。
+    // 这样迁移后的本地行会落在正确目录，随后各文件夹重算计数时能立即反映目标目录的变化。
+    const remoteReconciliation = adapter.fetchFlagStates
+      ? await this.reconcileRemoteState(accountId, adapter)
+      : new Map<string, RemoteReconcileStats>()
     const folders = this.db
       .prepare('SELECT id, remote_path FROM folders WHERE account_id = ? AND remote_path IS NOT NULL AND hidden = 0 ORDER BY created_at ASC, id ASC')
       .all(accountId) as Array<{ id: string; remote_path: string }>
     const results: FolderSyncResult[] = []
     for (const folder of folders) {
-      results.push(await this.syncFolderWithRetry(accountId, folder.id, adapter))
+      const result = await this.syncFolderWithRetry(accountId, folder.id, adapter)
+      const extra = remoteReconciliation.get(folder.id)
+      results.push(extra
+        ? {
+            ...result,
+            reconciled: (result.reconciled ?? 0) + extra.flags,
+            remoteMoved: extra.moved,
+            remoteRemoved: extra.removed,
+          }
+        : result)
     }
     return results
   }
@@ -190,7 +239,10 @@ export class SyncService {
 
     // 本地已读标记可能与云端不一致（例如在手机端读过），按服务端未读数做一次纠正
     const remoteUnseen = typeof remote.unseen === 'number' ? remote.unseen : null
-    const reconciled = await this.reconcileSeenFlags(folder.remote_path, folderId, remoteUnseen, adapter)
+    // 新的完整 flags 对账（syncAccount 预扫描）已覆盖已读状态；没有该能力时才走旧的 UNSEEN 纠正。
+    const reconciled = adapter.fetchFlagStates
+      ? 0
+      : await this.reconcileSeenFlags(folder.remote_path, folderId, remoteUnseen, adapter)
 
     const counts = this.db.prepare(`SELECT COUNT(*) AS total,
         COALESCE(SUM(CASE WHEN json_extract(flags, '$.seen') = 0 OR json_extract(flags, '$.seen') IS NULL THEN 1 ELSE 0 END), 0) AS unread
@@ -212,6 +264,140 @@ export class SyncService {
       .run(remote.uidValidity, remote.uidNext, maxUid, now, totalCount, unreadCount, now, folderId)
 
     return { folderId, path: folder.remote_path, status: 'ok', added, deleted, resynced, reconciled }
+  }
+
+  /**
+   * 账号级远端状态对账（在拉取新邮件之前执行）：
+   * - 对 UIDVALIDITY 未变化的目录，批量读取已入库 UID 的完整 flags，纠正已读/星标/回复/草稿/删除等变化；
+   * - 本地 UID 在服务端已不存在时，按 Message-ID 搜索其它目录：找到则迁移本地镜像，否则移除当前目录中的陈旧行。
+   * - 对仍有待回写操作的邮件保持本地意图，避免覆盖用户刚刚执行但尚未同步的变更。
+   * 这里不处理 UIDVALIDITY 已变化的目录，交给随后的 resync 流程，避免用新风重建窗口误判旧 UID。
+   */
+  private async reconcileRemoteState(
+    accountId: string,
+    adapter: SyncAdapterLike,
+  ): Promise<Map<string, RemoteReconcileStats>> {
+    const result = new Map<string, RemoteReconcileStats>()
+    if (!adapter.fetchFlagStates) return result
+    const folders = this.db
+      .prepare(`SELECT id, remote_path, role, uidvalidity FROM folders
+        WHERE account_id = ? AND remote_path IS NOT NULL AND hidden = 0 ORDER BY created_at ASC, id ASC`)
+      .all(accountId) as ReconcileFolderRow[]
+    if (folders.length === 0) return result
+    const allRemoteFolders = this.db
+      .prepare('SELECT id, remote_path FROM folders WHERE account_id = ? AND remote_path IS NOT NULL')
+      .all(accountId) as RemoteFolderRow[]
+    const pendingMessageIds = new Set(
+      (this.db
+        .prepare("SELECT DISTINCT message_id FROM pending_ops WHERE account_id = ? AND status IN ('pending', 'failed')")
+        .all(accountId) as Array<{ message_id: string }>)
+        .map((row) => row.message_id),
+    )
+
+    for (const folder of folders) {
+      if (folder.uidvalidity == null) continue
+      let remoteValidity: number
+      try {
+        remoteValidity = Number((await adapter.openFolder(folder.remote_path)).uidValidity)
+      } catch {
+        // 对账失败不阻断常规同步；常规同步会按自己的重试/错误处理链路处理连接问题。
+        continue
+      }
+      if (Number(folder.uidvalidity) !== remoteValidity) continue
+      const rows = this.db
+        .prepare('SELECT id, uid, flags, message_id, thread_id FROM messages WHERE folder_id = ? AND uid IS NOT NULL')
+        .all(folder.id) as ReconcileMessageRow[]
+      const activeRows = rows.filter((row) => !pendingMessageIds.has(row.id))
+      if (activeRows.length === 0) continue
+      let remoteFlags: Map<number, MessageFlags>
+      try {
+        remoteFlags = await adapter.fetchFlagStates(folder.remote_path, activeRows.map((row) => Number(row.uid)))
+      } catch {
+        continue
+      }
+
+      const stats: RemoteReconcileStats = { flags: 0, moved: 0, removed: 0 }
+      const threadsToRefresh = new Set<string>()
+      for (const row of activeRows) {
+        const remote = remoteFlags.get(Number(row.uid))
+        if (remote) {
+          if (this.flagsDiffer(row.flags, remote)) {
+            this.write.updateFlags(row.id, remote)
+            stats.flags += 1
+          }
+          continue
+        }
+        const outcome = await this.reconcileMissingRemoteMessage(row, folder, allRemoteFolders, adapter)
+        if (outcome === 'moved') {
+          stats.moved += 1
+        } else {
+          stats.removed += 1
+          threadsToRefresh.add(row.thread_id)
+        }
+      }
+      for (const threadId of threadsToRefresh) refreshThread(this.db, threadId)
+      if (stats.flags > 0 || stats.moved > 0 || stats.removed > 0) result.set(folder.id, stats)
+    }
+    return result
+  }
+
+  private flagsDiffer(localJson: string, remote: MessageFlags): boolean {
+    let local: Record<string, unknown>
+    try {
+      local = JSON.parse(localJson || '{}') as Record<string, unknown>
+    } catch {
+      local = {}
+    }
+    return RECONCILED_FLAG_KEYS.some((key) => Boolean(local[key]) !== remote[key])
+  }
+
+  private async reconcileMissingRemoteMessage(
+    row: ReconcileMessageRow,
+    sourceFolder: ReconcileFolderRow,
+    allRemoteFolders: RemoteFolderRow[],
+    adapter: SyncAdapterLike,
+  ): Promise<'moved' | 'removed'> {
+    if (row.message_id && adapter.searchMessageId) {
+      const candidates: RemoteFolderRow[] = [
+        { id: sourceFolder.id, remote_path: sourceFolder.remote_path },
+        ...allRemoteFolders.filter((folder) => folder.id !== sourceFolder.id),
+      ]
+      for (const candidate of candidates) {
+        let uids: number[] | null
+        try {
+          uids = await adapter.searchMessageId(candidate.remote_path, row.message_id)
+        } catch {
+          uids = null
+        }
+        if (!uids || uids.length === 0) continue
+        const targetUid = Math.max(...uids)
+        // 目标目录已有同一封邮件的镜像（例如 Gmail 标签/归档同时保留另一份）：删除源目录陈旧行。
+        if (this.hasOtherLocalCopy(candidate.id, row.id, row.message_id, uids)) {
+          this.write.deleteMessage(row.id)
+          return 'removed'
+        }
+        if (candidate.id !== sourceFolder.id) this.write.moveMessage(row.id, candidate.id)
+        this.write.attachRemoteUid(row.id, { uid: targetUid, messageId: row.message_id })
+        return 'moved'
+      }
+    }
+    // Message-ID 缺失、搜索不受支持或所有目录都找不到：该邮件已离开当前目录且无可迁移副本。
+    this.write.deleteMessage(row.id)
+    return 'removed'
+  }
+
+  private hasOtherLocalCopy(folderId: string, sourceRowId: string, messageId: string, uids: number[]): boolean {
+    const validUids = Array.from(new Set(uids.filter((uid) => Number.isInteger(uid) && uid > 0)))
+    if (validUids.length > 0) {
+      const byUid = this.db
+        .prepare(`SELECT id FROM messages WHERE folder_id = ? AND id <> ? AND uid IN (${validUids.map(() => '?').join(', ')}) LIMIT 1`)
+        .get(folderId, sourceRowId, ...validUids) as { id: string } | undefined
+      if (byUid) return true
+    }
+    const byMessage = this.db
+      .prepare('SELECT id FROM messages WHERE folder_id = ? AND id <> ? AND message_id = ? LIMIT 1')
+      .get(folderId, sourceRowId, messageId) as { id: string } | undefined
+    return Boolean(byMessage)
   }
 
   private async backfillOlder(

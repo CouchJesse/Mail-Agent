@@ -143,6 +143,36 @@ describe('ImapAdapter', () => {
     expect((await smallLimit.fetchRawBody('INBOX', 1)).oversized).toBe(true)
   })
 
+  it('fetches full flags by UID for remote state reconciliation', async () => {
+    const client = createFakeClient([
+      message(1, { flags: new Set(['\\Seen', '\\Flagged', '\\Answered']) }),
+      message(2, { flags: new Set(['\\Deleted']) }),
+    ])
+    const adapter = new ImapAdapter(config, () => client)
+
+    const states = await adapter.fetchFlagStates('INBOX', [1, 2, 2])
+    expect(states.get(1)).toMatchObject({ seen: true, flagged: true, answered: true, deleted: false })
+    expect(states.get(2)).toMatchObject({ seen: false, flagged: false, deleted: true })
+    expect(client.fetchCalls).toHaveLength(1)
+    expect(client.fetchCalls[0]).toEqual({ range: '1,2', options: { uid: true } })
+  })
+
+  it('searches the destination folder by Message-ID and reports unsupported search as null', async () => {
+    const client = createFakeClient([])
+    const adapter = new ImapAdapter(config, () => client)
+    expect(await adapter.searchMessageId('Archive', '<moved@example.com>')).toBeNull()
+
+    const search = vi.fn(async () => [7, 9])
+    client.search = search
+    expect(await adapter.searchMessageId('Archive', '<moved@example.com>')).toEqual([7, 9])
+    expect(search).toHaveBeenCalledWith(
+      { header: { 'Message-ID': '<moved@example.com>' } },
+      { uid: true },
+    )
+    expect(await adapter.searchMessageId('Archive', '<x@example.com>\r\nSEARCH ALL')).toEqual([])
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+
   it('maps idle events to incremental change callbacks', async () => {
     const client = createFakeClient([message(1)])
     const adapter = new ImapAdapter(config, () => client)

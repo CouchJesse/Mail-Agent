@@ -170,6 +170,19 @@ export class MailWriteService {
     })()
   }
 
+  /** 删除本地镜像行：仅用于服务端已确认该目录不再包含此邮件（远端删除/移动对账）。 */
+  deleteMessage(messageId: string): boolean {
+    return this.db.transaction(() => {
+      const result = this.db.prepare('DELETE FROM messages WHERE id = ?').run(messageId)
+      if (result.changes === 0) return false
+      const version = this.nextVersion()
+      this.db
+        .prepare("INSERT INTO data_change_log(entity_type, entity_id, change_type, version, created_at) VALUES ('message', ?, 'delete', ?, ?)")
+        .run(messageId, version, Date.now())
+      return true
+    })()
+  }
+
   /** 撤销删除：在同一个事务中恢复原目录并清除 deleted 标记，保留原 UID 供远端回写定位。 */
   restoreMessage(messageId: string, folderId: string): void {
     this.db.transaction(() => {

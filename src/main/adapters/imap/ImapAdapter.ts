@@ -289,18 +289,37 @@ export class ImapAdapter {
 
   // 读取指定 UID 在服务端的已读状态，用于纠正本地陈旧标记
   async fetchSeenStates(folder: string, uids: number[]): Promise<Map<number, boolean>> {
+    const flags = await this.fetchFlagStates(folder, uids)
+    const states = new Map<number, boolean>()
+    for (const [uid, value] of flags) states.set(uid, value.seen)
+    return states
+  }
+
+  // 读取指定 UID 在服务端的完整 flags（已读/星标/回复/草稿/删除/转发），用于增量对账
+  async fetchFlagStates(folder: string, uids: number[]): Promise<Map<number, MessageFlags>> {
     const client = await this.connectedClient()
     await client.openFolder(folder)
-    const states = new Map<number, boolean>()
+    const states = new Map<number, MessageFlags>()
     const unique = Array.from(new Set(uids.filter((uid) => Number.isInteger(uid) && uid > 0)))
     const batchSize = 200
     for (let index = 0; index < unique.length; index += batchSize) {
       const range = unique.slice(index, index + batchSize).join(',')
       for await (const message of client.fetch(range, { uid: true, flags: true }, { uid: true })) {
-        if (typeof message.uid === 'number') states.set(message.uid, normalizeFlags(message.flags).seen)
+        if (typeof message.uid === 'number') states.set(message.uid, normalizeFlags(message.flags))
       }
     }
     return states
+  }
+
+  // 按 Message-ID 在指定目录反查 UID：用于发现被其他客户端移动到该目录的邮件。
+  // 返回 null 表示当前客户端不支持 UID SEARCH；返回 [] 表示支持搜索但没有匹配。
+  async searchMessageId(folder: string, messageId: string): Promise<number[] | null> {
+    if (!messageId || /[\r\n]/.test(messageId)) return []
+    const client = await this.connectedClient()
+    await client.openFolder(folder)
+    if (!client.search) return null
+    const uids = await client.search({ header: { 'Message-ID': messageId } }, { uid: true })
+    return uids === false ? [] : uids
   }
 
   // 云端写回：标记已读/未读
