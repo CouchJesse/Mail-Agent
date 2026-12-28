@@ -771,7 +771,13 @@ export function ComposePage() {
       if (res.ok) {
         setDraftId(res.draft.id)
         setDraftSavedAt(res.draft.updatedAt)
-        if (!silent) toast.success(`草稿已保存 ${formatClock(res.draft.updatedAt)}`)
+        if (!silent) {
+          if (res.remoteSynced === false) {
+            toast.warning(`草稿已保存到本地，但未同步到服务器：${res.remoteError ?? '请稍后重试'}`)
+          } else {
+            toast.success(`草稿已保存 ${formatClock(res.draft.updatedAt)}`)
+          }
+        }
         window.dispatchEvent(new Event('mailagent:drafts-changed'))
         window.dispatchEvent(new Event('mailagent:outbox-changed'))
       } else if (draftId && (res.code === 'CONFLICT' || res.code === 'NOT_FOUND')) {
@@ -781,7 +787,13 @@ export function ComposePage() {
         if (retry.ok) {
           setDraftId(retry.draft.id)
           setDraftSavedAt(retry.draft.updatedAt)
-          if (!silent) toast.info('原草稿已随发送终结，已另存为一篇新草稿')
+          if (!silent) {
+            if (retry.remoteSynced === false) {
+              toast.warning(`已另存为本地草稿，但未同步到服务器：${retry.remoteError ?? '请稍后重试'}`)
+            } else {
+              toast.info('原草稿已随发送终结，已另存为一篇新草稿')
+            }
+          }
           window.dispatchEvent(new Event('mailagent:drafts-changed'))
           window.dispatchEvent(new Event('mailagent:outbox-changed'))
         } else if (!silent) {
@@ -823,7 +835,11 @@ export function ComposePage() {
         setDraftId(null)
         setDraftSavedAt(null)
       }
-      toast.success('草稿已删除')
+      if (res.remoteCleanupFailed) {
+        toast.warning(`本地草稿已删除，但服务器副本清理失败：${res.remoteCleanupError ?? '请稍后重试'}`)
+      } else {
+        toast.success('草稿已删除')
+      }
       await loadDrafts()
       window.dispatchEvent(new Event('mailagent:drafts-changed'))
       window.dispatchEvent(new Event('mailagent:outbox-changed'))
@@ -1208,13 +1224,21 @@ export function ComposePage() {
         notifyOutboxChanged()
         if (res.state === 'sent') {
           setSendError(null)
-          toast.success('邮件已发送')
+          if (res.remoteDraftCleanupFailed) {
+            toast.warning(`邮件已发送，但服务器草稿副本清理失败：${res.remoteDraftCleanupError ?? '请稍后重试'}`)
+          } else {
+            toast.success('邮件已发送')
+          }
           navigate('/mail')
           return
         }
         if (res.state === 'scheduled') {
           setSendError(null)
-          toast.success('定时邮件已保存到本地发件箱')
+          if (res.remoteDraftCleanupFailed) {
+            toast.warning(`定时邮件已保存，但服务器草稿副本清理失败：${res.remoteDraftCleanupError ?? '请稍后重试'}`)
+          } else {
+            toast.success('定时邮件已保存到本地发件箱')
+          }
           navigate('/mail')
           return
         }

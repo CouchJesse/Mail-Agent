@@ -1829,6 +1829,91 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     return draft
   }
 
+  const remoteDraftMessageId = (draftId: string): string => `<draft-${draftId}@mail-agent.local>`
+
+  const findRemoteDraftsFolder = async (
+    adapter: ImapSyncClientLike,
+    accountId: string,
+  ): Promise<string | null> => {
+    const local = db
+      .prepare("SELECT remote_path FROM folders WHERE account_id = ? AND role = 'drafts' ORDER BY created_at ASC LIMIT 1")
+      .get(accountId) as { remote_path: string | null } | undefined
+    if (local?.remote_path) return local.remote_path
+    const folders = await adapter.listFolders()
+    const found = folders.find((folder) => folder.role === 'drafts')
+    if (!found) return null
+    if (local) {
+      db.prepare("UPDATE folders SET remote_path = ?, delimiter = ?, updated_at = ? WHERE account_id = ? AND role = 'drafts'")
+        .run(found.path, found.delimiter, now(), accountId)
+    }
+    return found.path
+  }
+
+  // 服务器草稿以本地 outbox id 派生的稳定 Message-ID 标识：每次保存先 APPEND 新副本，成功后删除同 Message-ID 的旧副本。
+  // 这样无需额外数据库列，也能在重试/多副本情况下收敛到一份草稿；本地保存永远不依赖此网络步骤成功。
+  const syncRemoteDraft = async (
+    account: AccountRow,
+    draftId: string,
+    timestamp: number,
+  ): Promise<{ synced: true } | { synced: false; error: string }> => {
+    if (account.type !== 'imap' || !account.imap_host || !account.imap_port) return { synced: true }
+    const run = await runWithAccountImap(account.id, async (adapter) => {
+      const folderPath = await findRemoteDraftsFolder(adapter, account.id)
+      if (!folderPath) throw new Error('服务器上没有草稿目录')
+      if (!adapter.appendMessage) throw new Error('当前 IMAP 客户端不支持追加草稿')
+      if (!adapter.searchMessageId) throw new Error('当前 IMAP 客户端不支持按 Message-ID 搜索草稿')
+      if (!adapter.purgeMessage) throw new Error('当前 IMAP 客户端不支持清理旧草稿副本')
+      const messageId = remoteDraftMessageId(draftId)
+      const oldUids = await adapter.searchMessageId(folderPath, messageId)
+      if (oldUids === null) throw new Error('服务器不支持按 Message-ID 搜索，无法安全同步草稿')
+      const draft = await resolveOutboxDraftForDelivery(outbox.get(draftId))
+      const raw = await buildRawMimeMessage({
+        draft,
+        from: { name: account.display_name || account.email, address: account.email },
+        messageId,
+        date: new Date(timestamp),
+      })
+      await adapter.appendMessage(folderPath, raw, ['\\Draft', '\\Seen'], new Date(timestamp))
+      // 只有新副本确认写入后才清理旧副本，避免更新过程中短暂丢失服务器草稿。
+      for (const uid of oldUids) {
+        await adapter.purgeMessage({
+          localMessageId: '',
+          remoteId: null,
+          uid,
+          folderRemotePath: folderPath,
+        })
+      }
+      return folderPath
+    })
+    return run.ok
+      ? { synced: true }
+      : { synced: false, error: run.failure.message ?? '服务器草稿同步失败' }
+  }
+
+  const removeRemoteDraftCopies = async (
+    account: AccountRow,
+    draftId: string,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (account.type !== 'imap' || !account.imap_host || !account.imap_port) return { ok: true }
+    const run = await runWithAccountImap(account.id, async (adapter) => {
+      const folderPath = await findRemoteDraftsFolder(adapter, account.id)
+      if (!folderPath) return
+      if (!adapter.searchMessageId) throw new Error('当前 IMAP 客户端不支持按 Message-ID 搜索草稿')
+      if (!adapter.purgeMessage) throw new Error('当前 IMAP 客户端不支持清理旧草稿副本')
+      const uids = await adapter.searchMessageId(folderPath, remoteDraftMessageId(draftId))
+      if (uids === null) throw new Error('服务器不支持按 Message-ID 搜索，无法安全管理服务器草稿')
+      for (const uid of uids) {
+        await adapter.purgeMessage({
+          localMessageId: '',
+          remoteId: null,
+          uid,
+          folderRemotePath: folderPath,
+        })
+      }
+    })
+    return run.ok ? { ok: true } : { ok: false, error: run.failure.message ?? '服务器草稿清理失败' }
+  }
+
   // 发信依赖按记录所属账号即时解析，供“立即发送/重试”与后台调度器共用同一套投递逻辑
   const outboxSendDeps: OutboxSendDeps = {
     send: async (outboxRow) => {
@@ -2151,7 +2236,21 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const row = db.prepare('SELECT id, account_id, draft_json, updated_at FROM outbox WHERE id = ?').get(id) as DraftRow
       // 草稿增改后同步草稿目录缓存计数（listFolders 本身走实时口径，这里保持缓存列同口径）
       recountAccountFolders(parsed.data.accountId)
-      return ok({ draft: toDraftDto(row) })
+      let remoteSynced: boolean | undefined
+      let remoteError: string | undefined
+      if (account.type === 'imap' && account.imap_host && account.imap_port) {
+        const remote = await syncRemoteDraft(account, id, timestamp)
+        remoteSynced = remote.synced
+        if (!remote.synced) {
+          remoteError = remote.error
+          logSync({ scope: 'sync', accountId: account.id, message: `草稿保存到本地成功，但服务器副本同步失败：${remote.error}` })
+        }
+      }
+      return ok({
+        draft: toDraftDto(row),
+        ...(remoteSynced !== undefined ? { remoteSynced } : {}),
+        ...(remoteError ? { remoteError } : {}),
+      })
     },
 
     'drafts:list': async (payload) => {
@@ -2173,11 +2272,25 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         .prepare("SELECT account_id, draft_json FROM outbox WHERE id = ? AND state = 'draft'")
         .get(parsed.data.id) as { account_id: string; draft_json: string } | undefined
       const result = db.prepare("DELETE FROM outbox WHERE id = ? AND state = 'draft'").run(parsed.data.id)
+      let remoteCleanupFailed = false
+      let remoteCleanupError: string | undefined
       if (result.changes > 0 && existing) {
         recountAccountFolders(existing.account_id)
         await removeStagedAttachmentFiles(stagedIdsFromDraft(existing.draft_json))
+        const account = getAccountRow(existing.account_id)
+        if (account?.type === 'imap' && account.imap_host && account.imap_port) {
+          const cleanup = await removeRemoteDraftCopies(account, parsed.data.id)
+          if (!cleanup.ok) {
+            remoteCleanupFailed = true
+            remoteCleanupError = cleanup.error
+            logSync({ scope: 'sync', accountId: account.id, message: `本地草稿已删除，但服务器副本清理失败：${cleanup.error}` })
+          }
+        }
       }
-      return ok({ deleted: result.changes > 0 })
+      return ok({
+        deleted: result.changes > 0,
+        ...(remoteCleanupFailed ? { remoteCleanupFailed, remoteCleanupError } : {}),
+      })
     },
 
     // 本地存储统计（数据库/附件缓存/索引），供设置页与搜索页展示真实数值
@@ -3119,13 +3232,38 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       if (row.state === 'queued') {
         row = await processOutboxRow(id)
       }
-      // 发送成功后终结来源草稿，避免草稿箱残留同封邮件被再次发送
-      if (row.state === 'sent' && input.draftId) outbox.discardDraft(input.draftId)
+      // 发送成功或转为定时发送后终结来源草稿，避免本地/服务器草稿箱残留同封邮件被再次发送。
+      let remoteDraftCleanupFailed = false
+      let remoteDraftCleanupError: string | undefined
+      if ((row.state === 'sent' || row.state === 'scheduled') && input.draftId) {
+        const sourceDraft = db.prepare('SELECT account_id FROM outbox WHERE id = ?').get(input.draftId) as
+          | { account_id: string }
+          | undefined
+        const discarded = sourceDraft?.account_id === input.accountId ? outbox.discardDraft(input.draftId) : false
+        if (discarded) {
+          const draftAccount = getAccountRow(input.accountId)
+          if (draftAccount?.type === 'imap' && draftAccount.imap_host && draftAccount.imap_port) {
+            const cleanup = await removeRemoteDraftCopies(draftAccount, input.draftId)
+            if (!cleanup.ok) {
+              remoteDraftCleanupFailed = true
+              remoteDraftCleanupError = cleanup.error
+              logSync({
+                scope: 'sync',
+                accountId: input.accountId,
+                message: `来源草稿已本地终结，但服务器副本清理失败：${cleanup.error}`,
+              })
+            }
+          }
+        }
+      }
       return ok({
         id,
         state: row.state as SendState,
         ...(row.last_error ? { error: row.last_error } : {}),
         ...(row.smtp_message_id ? { messageId: row.smtp_message_id } : {}),
+        ...(remoteDraftCleanupFailed
+          ? { remoteDraftCleanupFailed, ...(remoteDraftCleanupError ? { remoteDraftCleanupError } : {}) }
+          : {}),
       })
     },
 

@@ -317,6 +317,8 @@ export interface SendQueueResponse {
   state: SendState
   error?: string
   messageId?: string
+  remoteDraftCleanupFailed?: boolean
+  remoteDraftCleanupError?: string
 }
 
 export interface AccountSyncRequest {
@@ -554,13 +556,17 @@ export interface IpcResponseMap {
   'send:cancel': IpcResult<{ state: SendState }>
   'send:confirm': IpcResult<{ state: SendState }>
   'outbox:list': IpcResult<{ items: OutboxItemDto[] }>
-  'drafts:save': IpcResult<{ draft: DraftDto }>
+  'drafts:save': IpcResult<{ draft: DraftDto; remoteSynced?: boolean; remoteError?: string }>
   'drafts:list': IpcResult<{ drafts: DraftDto[] }>
   'compose:pickAttachments': IpcResult<{
     attachments: Array<{ id: string; name: string; sizeBytes: number }>
   }>
   'compose:discardAttachments': IpcResult<{ removed: number }>
-  'drafts:delete': IpcResult<{ deleted: boolean }>
+  'drafts:delete': IpcResult<{
+    deleted: boolean
+    remoteCleanupFailed?: boolean
+    remoteCleanupError?: string
+  }>
   'search:query': IpcResult<SearchResult>
   'search:semantic': IpcResult<SearchResult>
   'ai:test': IpcResult<AiAvailabilityDto>

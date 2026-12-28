@@ -137,7 +137,9 @@ export class SyncService {
       ? await this.reconcileRemoteState(accountId, adapter)
       : new Map<string, RemoteReconcileStats>()
     const folders = this.db
-      .prepare('SELECT id, remote_path FROM folders WHERE account_id = ? AND remote_path IS NOT NULL AND hidden = 0 ORDER BY created_at ASC, id ASC')
+      .prepare(`SELECT id, remote_path FROM folders
+        WHERE account_id = ? AND remote_path IS NOT NULL AND hidden = 0 AND role <> 'drafts'
+        ORDER BY created_at ASC, id ASC`)
       .all(accountId) as Array<{ id: string; remote_path: string }>
     const results: FolderSyncResult[] = []
     for (const folder of folders) {
@@ -287,7 +289,8 @@ export class SyncService {
     if (!adapter.fetchFlagStates) return result
     const folders = this.db
       .prepare(`SELECT id, remote_path, role, uidvalidity FROM folders
-        WHERE account_id = ? AND remote_path IS NOT NULL AND hidden = 0 ORDER BY created_at ASC, id ASC`)
+        WHERE account_id = ? AND remote_path IS NOT NULL AND hidden = 0 AND role <> 'drafts'
+        ORDER BY created_at ASC, id ASC`)
       .all(accountId) as ReconcileFolderRow[]
     if (folders.length === 0) return result
     const allRemoteFolders = this.db
