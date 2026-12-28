@@ -87,7 +87,7 @@ import {
 } from '@/lib/compose'
 import { invoke } from '@/lib/ipc'
 import { notifyOutboxChanged, OutboxDialog } from '@/components/mail/OutboxDialog'
-import { contacts as mockContacts } from '@/lib/mock-data'
+import { contacts as mockContacts, type Attachment } from '@/lib/mock-data'
 import { composeMockDefaults, composeTemplates } from '@/lib/composeMock'
 import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -471,7 +471,36 @@ interface MailDraft {
   bcc: string[]
   bodyText: string
   bodyHtml: string | null
+  attachments: Array<{ id: string; name: string; sizeBytes: number }>
   updatedAt: number
+}
+
+type ComposeAttachment = {
+  id: string
+  name: string
+  size: string
+  kind: Attachment['kind']
+  sizeBytes?: number
+  stagedId?: string
+}
+
+function guessComposeAttachmentKind(name: string): Attachment['kind'] {
+  const ext = name.toLowerCase().split('.').pop() ?? ''
+  if (['xlsx', 'xls', 'csv'].includes(ext)) return 'sheet'
+  if (ext === 'pdf') return 'pdf'
+  if (ext === 'doc' || ext === 'docx') return 'doc'
+  if (['txt', 'md'].includes(ext)) return 'text'
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) return 'image'
+  if (ext === 'ics') return 'calendar'
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return 'archive'
+  return 'text'
+}
+
+function formatComposeAttachmentSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '—'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function formatClock(timestamp: number): string {
@@ -534,9 +563,10 @@ export function ComposePage() {
     paramSubject ??
       (mode === 'forward' ? mock.forwardSubject : mode === 'new' ? '' : mock.replySubject)
   )
-  const [attachments, setAttachments] = useState(() =>
+  const [attachments, setAttachments] = useState<ComposeAttachment[]>(() =>
     isMockSource ? mock.attachments.map((item) => ({ ...item })) : []
   )
+  const [pickingAttachments, setPickingAttachments] = useState(false)
   const [signature, setSignature] = useState('default')
   const [scheduled, setScheduled] = useState(false)
   const [sendAt, setSendAt] = useState(defaultSendAt)
@@ -603,6 +633,16 @@ export function ComposePage() {
     },
   })
 
+  const mapDraftAttachments = (items: MailDraft['attachments']): ComposeAttachment[] =>
+    (items ?? []).map((item) => ({
+      id: item.id,
+      stagedId: item.id,
+      name: item.name,
+      size: formatComposeAttachmentSize(item.sizeBytes),
+      sizeBytes: item.sizeBytes,
+      kind: guessComposeAttachmentKind(item.name),
+    }))
+
   // 草稿持久化：写入本地 outbox（state=draft），并支持从草稿列表恢复
   const persistDraft = async (silent: boolean) => {
     if (isMockSource) {
@@ -634,6 +674,11 @@ export function ComposePage() {
           to: to.map((recipient) => recipient.email),
           cc: cc.map((recipient) => recipient.email),
           bcc: bcc.map((recipient) => recipient.email),
+          attachments: attachments.map((attachment) => ({
+            filename: attachment.name,
+            size: attachment.sizeBytes,
+            ...(attachment.stagedId ? { stagedId: attachment.stagedId } : {}),
+          })),
         },
       }
       const res = await invoke('drafts:save', { id: draftId ?? undefined, ...draftPayload })
@@ -677,6 +722,7 @@ export function ComposePage() {
     setTo(draft.to.map((email) => ({ name: email.split('@')[0], email })))
     setCc(draft.cc.map((email) => ({ name: email.split('@')[0], email })))
     setBcc(draft.bcc.map((email) => ({ name: email.split('@')[0], email })))
+    setAttachments(mapDraftAttachments(draft.attachments))
     if (draft.bodyHtml) editor?.commands.setContent(draft.bodyHtml)
     setDraftsOpen(false)
     toast.success(`已打开草稿 ${formatClock(draft.updatedAt)}`)
@@ -715,6 +761,7 @@ export function ComposePage() {
         setTo(hit.to.map((email) => ({ name: email.split('@')[0], email })))
         setCc(hit.cc.map((email) => ({ name: email.split('@')[0], email })))
         setBcc(hit.bcc.map((email) => ({ name: email.split('@')[0], email })))
+        setAttachments(mapDraftAttachments(hit.attachments))
         if (hit.bodyHtml) editor.commands.setContent(hit.bodyHtml)
         toast.success(`已恢复草稿 ${formatClock(hit.updatedAt)}`)
       })
@@ -952,21 +999,65 @@ export function ComposePage() {
     setContactOpen(true)
   }
 
-  function addAttachment() {
-    if (!isMockSource || !mock.extraAttachment) {
-      toast.info('本地附件选择尚未接入真实文件对话框')
+  async function addAttachment() {
+    if (isMockSource) {
+      if (!mock.extraAttachment) return
+      if (attachments.some((item) => item.id === mock.extraAttachment?.id)) return
+      const incoming = mock.extraAttachment
+      const next = [...attachments, incoming]
+      const check = validateAttachments(next)
+      if (!check.ok) {
+        toast.error(check.error ?? '附件超过 25MB 上限')
+        return
+      }
+      setAttachments(next)
+      toast.success('已添加附件（单封总大小上限 25MB）')
       return
     }
-    if (attachments.some((item) => item.id === mock.extraAttachment?.id)) return
-    const incoming = mock.extraAttachment
-    const next = [...attachments, incoming]
-    const check = validateAttachments(next)
-    if (!check.ok) {
-      toast.error(check.error ?? '附件超过 25MB 上限')
-      return
+    if (pickingAttachments) return
+    setPickingAttachments(true)
+    try {
+      const res = await invoke('compose:pickAttachments', {})
+      if (!res.ok) {
+        toast.error(res.message ?? '无法选择附件')
+        return
+      }
+      if (res.attachments.length === 0) return
+      const incoming: ComposeAttachment[] = res.attachments.map((item) => ({
+        id: item.id,
+        stagedId: item.id,
+        name: item.name,
+        size: formatComposeAttachmentSize(item.sizeBytes),
+        sizeBytes: item.sizeBytes,
+        kind: guessComposeAttachmentKind(item.name),
+      }))
+      const next = [...attachments, ...incoming]
+      const check = validateAttachments(next)
+      if (!check.ok) {
+        await invoke('compose:discardAttachments', { ids: incoming.map((item) => item.id) })
+        toast.error(check.error ?? '附件超过 25MB 上限')
+        return
+      }
+      setAttachments(next)
+      toast.success(`已添加 ${incoming.length} 个附件（单封总大小上限 25MB）`)
+    } catch (error) {
+      toast.error(error instanceof Error ? `添加附件失败：${error.message}` : '添加附件失败')
+    } finally {
+      setPickingAttachments(false)
     }
-    setAttachments(next)
-    toast.success('已添加附件（单封总大小上限 25MB）')
+  }
+
+  async function removeAttachment(id: string) {
+    const target = attachments.find((item) => item.id === id)
+    setAttachments((prev) => prev.filter((item) => item.id !== id))
+    // 已保存的草稿仍引用暂存文件，等下次保存草稿时由主进程做差异清理；未保存会话可直接删除。
+    if (!isMockSource && !draftId && target?.stagedId) {
+      try {
+        await invoke('compose:discardAttachments', { ids: [target.stagedId] })
+      } catch {
+        // 清理失败不影响写信；暂存目录中的孤立文件不会发送
+      }
+    }
   }
 
   async function send() {
@@ -994,6 +1085,7 @@ export function ComposePage() {
         id: attachment.id,
         name: attachment.name,
         sizeBytes: attachment.sizeBytes,
+        ...(attachment.stagedId ? { stagedId: attachment.stagedId } : {}),
       })),
       scheduled,
       sendAt,
@@ -1505,14 +1597,19 @@ export function ComposePage() {
                 <button
                   type="button"
                   aria-label={`移除 ${a.name}`}
-                  onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                  onClick={() => void removeAttachment(a.id)}
                 >
                   <XIcon className="size-3" />
                 </button>
               </span>
             ))}
-            <Button variant="outline" size="xs" onClick={addAttachment}>
-              + 添加附件
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={pickingAttachments}
+              onClick={() => void addAttachment()}
+            >
+              {pickingAttachments ? '选择中…' : '+ 添加附件'}
             </Button>
             <span
               className={

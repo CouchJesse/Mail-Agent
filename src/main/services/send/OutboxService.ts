@@ -16,7 +16,14 @@ export interface OutboxDraft {
   to: string[]
   cc: string[]
   bcc?: string[]
-  attachments?: Array<{ filename: string; size?: number }>
+  attachments?: Array<{
+    filename: string
+    size?: number
+    contentType?: string
+    stagedId?: string
+    // 仅主进程在发送前解析暂存文件后写入；不要把渲染层传入的路径直接用于投递。
+    path?: string
+  }>
 }
 
 export interface OutboxRow {

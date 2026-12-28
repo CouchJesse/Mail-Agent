@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { promises as fsPromises, statSync } from 'node:fs'
+import path from 'node:path'
 import type Database from 'better-sqlite3'
 import { z } from 'zod'
 import { IPC_CHANNELS } from '../../shared/ipcChannels'
@@ -155,6 +156,9 @@ export interface IpcHandlerDeps {
   checkForUpdates?: () => Promise<UpdateCheckResult>
   downloadUpdate?: (request: UpdateDownloadRequest) => Promise<UpdateDownloadResult>
   openDownloadedUpdate?: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+  // 写信附件暂存目录与原生文件选择器（桌面端注入；未注入时附件入口明确不可用）。
+  attachmentStagingDir?: string
+  pickAttachmentFiles?: () => Promise<string[]>
 }
 
 export interface IpcMainLike {
@@ -356,6 +360,10 @@ const fetchBodySchema = z.object({
   messageId: z.string().min(1).max(200),
   folderId: z.string().max(200).optional(),
 })
+const downloadAttachmentSchema = z.object({
+  messageId: z.string().min(1).max(200),
+  attachmentId: z.string().min(1).max(300),
+})
 
 const applyActionSchema = z.object({
   messageId: z.string().min(1).max(200),
@@ -381,6 +389,18 @@ const printEmailSchema = z
   })
   .refine((value) => Boolean(value.html?.trim() || value.text?.trim()), '打印内容不能为空')
 
+const STAGED_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_SEND_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+const attachmentInputSchema = z.object({
+  filename: z.string().min(1).max(255).refine((value) => !/[\u0000-\u001f\u007f]/.test(value), '附件名称包含非法字符'),
+  size: z.number().nonnegative().optional(),
+  stagedId: z.string().regex(STAGED_ID_PATTERN).optional(),
+})
+const discardAttachmentsSchema = z.object({
+  ids: z.array(z.string().regex(STAGED_ID_PATTERN)).min(1).max(50),
+})
+
 const sendQueueSchema = z.object({
   accountId: z.string().min(1).max(200),
   draft: z.object({
@@ -390,10 +410,7 @@ const sendQueueSchema = z.object({
     to: z.array(emailSchema).min(1).max(200),
     cc: z.array(emailSchema).max(200),
     bcc: z.array(emailSchema).max(200).optional(),
-    attachments: z
-      .array(z.object({ filename: z.string().min(1).max(255), size: z.number().nonnegative().optional() }))
-      .max(200)
-      .optional(),
+    attachments: z.array(attachmentInputSchema).max(50).optional(),
   }),
   scheduledAt: z.number().optional(),
   // 幂等令牌：同一写信会话+同一内容重复提交时复用既有记录，避免二次真实投递
@@ -415,6 +432,7 @@ const draftSaveSchema = z.object({
     to: z.array(emailSchema).max(200).optional(),
     cc: z.array(emailSchema).max(200).optional(),
     bcc: z.array(emailSchema).max(200).optional(),
+    attachments: z.array(attachmentInputSchema).max(50).optional(),
   }),
 })
 const draftListSchema = z.object({ accountId: z.string().min(1).max(200).optional() }).optional()
@@ -435,6 +453,21 @@ function toDraftDto(row: DraftRow): DraftDto {
   }
   const asList = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  const attachments = Array.isArray(payload.attachments)
+    ? payload.attachments.flatMap((item, index) => {
+        if (!item || typeof item !== 'object') return []
+        const record = item as Record<string, unknown>
+        if (typeof record.filename !== 'string' || record.filename.length === 0) return []
+        const id = typeof record.stagedId === 'string' && record.stagedId.length > 0
+          ? record.stagedId
+          : `draft-attachment:${index}`
+        return [{
+          id,
+          name: record.filename,
+          sizeBytes: typeof record.size === 'number' && record.size >= 0 ? record.size : 0,
+        }]
+      })
+    : []
   return {
     id: row.id,
     accountId: row.account_id,
@@ -444,6 +477,7 @@ function toDraftDto(row: DraftRow): DraftDto {
     bcc: asList(payload.bcc),
     bodyText: typeof payload.bodyText === 'string' ? payload.bodyText : '',
     bodyHtml: typeof payload.bodyHtml === 'string' ? payload.bodyHtml : null,
+    attachments,
     updatedAt: row.updated_at,
   }
 }
@@ -1167,6 +1201,45 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   const normalizeSecurity = (value: string | null): 'ssl' | 'starttls' | 'none' =>
     value === 'starttls' ? 'starttls' : value === 'none' ? 'none' : 'ssl'
 
+  // 附件只能从受控暂存目录按 UUID 解析，绝不接受渲染层传入的任意文件路径。
+  const resolveStagedAttachmentPath = (stagedId: string): string | null => {
+    if (!deps.attachmentStagingDir || !STAGED_ID_PATTERN.test(stagedId)) return null
+    const root = path.resolve(deps.attachmentStagingDir)
+    const candidate = path.resolve(root, stagedId)
+    return path.dirname(candidate) === root ? candidate : null
+  }
+
+  const removeStagedAttachmentFiles = async (stagedIds: string[]): Promise<number> => {
+    let removed = 0
+    for (const stagedId of stagedIds) {
+      const filePath = resolveStagedAttachmentPath(stagedId)
+      if (!filePath) continue
+      try {
+        await fsPromises.unlink(filePath)
+        removed += 1
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          logSync({ scope: 'sync', accountId: 'system', message: `清理暂存附件失败：${error instanceof Error ? error.message : String(error)}` })
+        }
+      }
+    }
+    return removed
+  }
+
+  const stagedIdsFromDraft = (draftJson: string): string[] => {
+    try {
+      const draft = JSON.parse(draftJson) as { attachments?: unknown }
+      if (!Array.isArray(draft.attachments)) return []
+      return draft.attachments.flatMap((item) => {
+        if (!item || typeof item !== 'object') return []
+        const stagedId = (item as Record<string, unknown>).stagedId
+        return typeof stagedId === 'string' && STAGED_ID_PATTERN.test(stagedId) ? [stagedId] : []
+      })
+    } catch {
+      return []
+    }
+  }
+
   const createImapClient = (config: ImapAdapterConfig): ImapSyncClientLike =>
     (deps.createImapAdapter ?? ((cfg) => new ImapAdapter(cfg)))(config)
 
@@ -1666,7 +1739,32 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         from: account.email,
         ...(deps.createSmtpTransport ? { createTransport: (cfg: SmtpSenderConfig) => deps.createSmtpTransport!(cfg) } : {}),
       })
-      const info = await sender.send(parseOutboxDraft(outboxRow))
+      const draft = parseOutboxDraft(outboxRow)
+      if (draft.attachments && draft.attachments.length > 0) {
+        let totalBytes = 0
+        const resolvedAttachments: NonNullable<OutboxDraft['attachments']> = []
+        for (const attachment of draft.attachments) {
+          if (!attachment.stagedId) {
+            throw new Error(`附件「${attachment.filename}」缺少本地暂存文件，请重新添加后再发送`)
+          }
+          const filePath = resolveStagedAttachmentPath(attachment.stagedId)
+          if (!filePath) throw new Error(`附件「${attachment.filename}」暂存位置无效，请重新添加后再发送`)
+          let stat
+          try {
+            stat = await fsPromises.stat(filePath)
+          } catch {
+            throw new Error(`附件「${attachment.filename}」已过期或不存在，请重新添加后再发送`)
+          }
+          if (!stat.isFile()) throw new Error(`附件「${attachment.filename}」不是有效文件，请重新添加后再发送`)
+          totalBytes += stat.size
+          if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
+            throw new Error('附件总大小超过 25MB 上限，请移除部分附件后重新发送')
+          }
+          resolvedAttachments.push({ ...attachment, size: stat.size, path: filePath })
+        }
+        draft.attachments = resolvedAttachments
+      }
+      const info = await sender.send(draft)
       return { messageId: info.messageId }
     },
     appendToSent: async (outboxRow) => {
@@ -1675,7 +1773,12 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const saved = db.prepare('SELECT smtp_message_id FROM outbox WHERE id = ?').get(outboxRow.id) as
         | { smtp_message_id: string | null }
         | undefined
-      appendSentCopy(account, outboxRow.id, parseOutboxDraft(outboxRow), now(), saved?.smtp_message_id ?? null)
+      const draft = parseOutboxDraft(outboxRow)
+      appendSentCopy(account, outboxRow.id, draft, now(), saved?.smtp_message_id ?? null)
+      // 服务器已确认接收后清理本次暂存文件；已发送副本仅保留附件名，不重复占用磁盘。
+      await removeStagedAttachmentFiles(
+        (draft.attachments ?? []).flatMap((attachment) => attachment.stagedId ? [attachment.stagedId] : []),
+      )
     },
   }
 
@@ -1862,6 +1965,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const account = getAccountRow(parsed.data.accountId)
       if (!account) return notFoundFailure('账号不存在')
       const timestamp = now()
+      const draftAttachments = parsed.data.draft.attachments ?? []
       const draftJson = JSON.stringify({
         subject: parsed.data.draft.subject ?? '',
         bodyText: parsed.data.draft.bodyText ?? '',
@@ -1869,14 +1973,15 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         to: parsed.data.draft.to ?? [],
         cc: parsed.data.draft.cc ?? [],
         bcc: parsed.data.draft.bcc ?? [],
+        attachments: draftAttachments,
       })
       let id = parsed.data.id
       if (id) {
         // P2-1/O-5：带 id 保存必须命中既有 draft 行。旧实现在 UPDATE 0 行时静默新建，
         // 若 id 指向已发送/已取消等非草稿行，会造成草稿行重复堆积。这里显式区分缺失与状态冲突。
         const existing = db
-          .prepare('SELECT account_id, state FROM outbox WHERE id = ?')
-          .get(id) as { account_id: string; state: string } | undefined
+          .prepare('SELECT account_id, state, draft_json FROM outbox WHERE id = ?')
+          .get(id) as { account_id: string; state: string; draft_json: string } | undefined
         if (!existing) return notFoundFailure('草稿不存在或已被删除，请以新草稿保存')
         if (existing.account_id !== parsed.data.accountId) {
           return validationFailure('草稿所属账号与当前账号不一致')
@@ -1885,14 +1990,17 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           return conflictFailure(`该记录当前状态为「${existing.state}」，不是可编辑草稿；请新建草稿保存，避免覆盖发送记录`)
         }
         const updated = db
-          .prepare("UPDATE outbox SET account_id = ?, draft_json = ?, state = 'draft', next_attempt_at = NULL, updated_at = ? WHERE id = ? AND state = 'draft'")
-          .run(parsed.data.accountId, draftJson, timestamp, id)
+          .prepare("UPDATE outbox SET account_id = ?, draft_json = ?, attachments_json = ?, state = 'draft', next_attempt_at = NULL, updated_at = ? WHERE id = ? AND state = 'draft'")
+          .run(parsed.data.accountId, draftJson, JSON.stringify(draftAttachments), timestamp, id)
         if (updated.changes === 0) return conflictFailure('草稿状态刚发生变化，请刷新草稿箱后重试')
+        const currentStagedIds = new Set(draftAttachments.flatMap((item) => item.stagedId ? [item.stagedId] : []))
+        const staleIds = stagedIdsFromDraft(existing.draft_json).filter((stagedId) => !currentStagedIds.has(stagedId))
+        if (staleIds.length > 0) await removeStagedAttachmentFiles(staleIds)
       } else {
         id = randomUUID()
         db.prepare(
-          "INSERT INTO outbox(id, account_id, draft_json, attachments_json, state, created_at, updated_at) VALUES (?, ?, ?, '[]', 'draft', ?, ?)",
-        ).run(id, parsed.data.accountId, draftJson, timestamp, timestamp)
+          "INSERT INTO outbox(id, account_id, draft_json, attachments_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)",
+        ).run(id, parsed.data.accountId, draftJson, JSON.stringify(draftAttachments), timestamp, timestamp)
       }
       const row = db.prepare('SELECT id, account_id, draft_json, updated_at FROM outbox WHERE id = ?').get(id) as DraftRow
       // 草稿增改后同步草稿目录缓存计数（listFolders 本身走实时口径，这里保持缓存列同口径）
@@ -1916,10 +2024,13 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       const parsed = parsePayload(sendIdSchema, payload)
       if (!parsed.ok) return parsed.failure
       const existing = db
-        .prepare("SELECT account_id FROM outbox WHERE id = ? AND state = 'draft'")
-        .get(parsed.data.id) as { account_id: string } | undefined
+        .prepare("SELECT account_id, draft_json FROM outbox WHERE id = ? AND state = 'draft'")
+        .get(parsed.data.id) as { account_id: string; draft_json: string } | undefined
       const result = db.prepare("DELETE FROM outbox WHERE id = ? AND state = 'draft'").run(parsed.data.id)
-      if (result.changes > 0 && existing) recountAccountFolders(existing.account_id)
+      if (result.changes > 0 && existing) {
+        recountAccountFolders(existing.account_id)
+        await removeStagedAttachmentFiles(stagedIdsFromDraft(existing.draft_json))
+      }
       return ok({ deleted: result.changes > 0 })
     },
 
@@ -2370,6 +2481,89 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       return ok({ bodyHtml: hydrated.body_html, bodyText: hydrated.body_text })
     },
 
+    // 附件按需获取：只在用户点击下载时连接 IMAP 拉取原始邮件并解析，避免首次同步下载全部大附件。
+    // 本地已存储附件/文本抽取仍由后续版本接入；这里不伪造本地缓存或附件状态。
+    'mail:downloadAttachment': async (payload) => {
+      const parsed = parsePayload(downloadAttachmentSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const { messageId, attachmentId } = parsed.data
+      const row = db
+        .prepare('SELECT id, account_id, folder_id, uid, attachment_names FROM messages WHERE id = ?')
+        .get(messageId) as
+        | Pick<MessageRow, 'id' | 'account_id' | 'folder_id' | 'uid' | 'attachment_names'>
+        | undefined
+      if (!row) return notFoundFailure('邮件不存在')
+
+      // 头部占位附件 id 形如 messageId:attachment:index；数据库附件行则按文件名匹配解析结果。
+      const prefix = `${row.id}:attachment:`
+      let index = -1
+      let wantedName: string | null = null
+      if (attachmentId.startsWith(prefix)) {
+        const parsedIndex = Number(attachmentId.slice(prefix.length))
+        if (Number.isInteger(parsedIndex) && parsedIndex >= 0) index = parsedIndex
+      } else {
+        const attachmentRow = db
+          .prepare('SELECT filename FROM attachments WHERE id = ? AND message_id = ?')
+          .get(attachmentId, row.id) as { filename: string } | undefined
+        if (attachmentRow) wantedName = attachmentRow.filename
+      }
+      if (index < 0 && !wantedName) return notFoundFailure('附件不存在')
+
+      const account = getAccountRow(row.account_id)
+      if (!account || account.type !== 'imap' || !account.imap_host || !account.imap_port) {
+        return {
+          ok: false,
+          code: 'NOT_AVAILABLE',
+          message: '仅 IMAP 账号支持未下载附件的按需获取；POP3 附件下载将在后续版本提供',
+        }
+      }
+      const folder = db
+        .prepare('SELECT remote_path FROM folders WHERE id = ?')
+        .get(row.folder_id) as { remote_path: string | null } | undefined
+      if (!folder?.remote_path || row.uid == null) {
+        return { ok: false, code: 'NOT_AVAILABLE', message: '邮件缺少服务端定位信息，无法获取附件' }
+      }
+      const secret = revealAccountSecret(account)
+      if (!secret.ok) return secret.failure
+      const adapter = createImapClient({
+        host: account.imap_host,
+        port: account.imap_port,
+        security: normalizeSecurity(account.imap_security),
+        username: account.username || account.email,
+        password: secret.password,
+        timeoutMs: 60_000,
+      })
+      try {
+        const { raw, oversized } = await adapter.fetchRawBody(folder.remote_path, row.uid)
+        if (oversized) {
+          return { ok: false, code: 'INPUT_TOO_LARGE', message: '邮件体积超过安全上限，无法按需下载附件' }
+        }
+        const parsedMail = await runParseTask(raw)
+        const target = index >= 0
+          ? parsedMail.attachments[index]
+          : parsedMail.attachments.find((item) => item.filename === wantedName)
+        if (!target) {
+          return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
+        }
+        return ok({
+          attachment: {
+            name: target.filename,
+            contentType: target.contentType,
+            size: target.content.length,
+            contentBase64: target.content.toString('base64'),
+          },
+        })
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `获取附件失败：${error.message}` : '获取附件失败',
+        }
+      } finally {
+        await adapter.logout().catch(() => undefined)
+      }
+    },
+
     'mail:applyAction': async (payload) => {
       const parsed = parsePayload(applyActionSchema, payload)
       if (!parsed.ok) return parsed.failure
@@ -2493,6 +2687,58 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     // 取走待展示的 .eml 内容（读取后清空，避免重复弹窗）
     'eml:current': async () => deps.takePendingEml?.() ?? null,
 
+    // 通过桌面端原生文件选择器添加附件：主进程复制到受控暂存目录，渲染层只拿到 UUID。
+    // 未注入选择器/暂存目录时明确返回不可用，避免在浏览器预览里假装“已添加附件”。
+    'compose:pickAttachments': async () => {
+      if (!deps.attachmentStagingDir || !deps.pickAttachmentFiles) {
+        return notAvailable('仅 Windows 桌面端支持选择本地附件；请通过桌面端添加')
+      }
+      let sourcePaths: string[]
+      try {
+        sourcePaths = await deps.pickAttachmentFiles()
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `无法打开文件选择器：${error.message}` : '无法打开文件选择器',
+        }
+      }
+      if (!sourcePaths || sourcePaths.length === 0) return ok({ attachments: [] })
+      if (sourcePaths.length > 50) return validationFailure('一次最多添加 50 个附件')
+      const root = path.resolve(deps.attachmentStagingDir)
+      const staged: Array<{ id: string; name: string; sizeBytes: number }> = []
+      let totalBytes = 0
+      try {
+        await fsPromises.mkdir(root, { recursive: true })
+        for (const sourcePath of sourcePaths) {
+          const stat = await fsPromises.stat(sourcePath)
+          if (!stat.isFile()) continue
+          totalBytes += stat.size
+          if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
+            throw new Error('附件总大小超过 25MB 上限，请移除部分附件或改用云盘链接')
+          }
+          const id = randomUUID()
+          await fsPromises.copyFile(sourcePath, path.join(root, id))
+          staged.push({
+            id,
+            name: path.basename(sourcePath).slice(0, 255) || '未命名附件',
+            sizeBytes: stat.size,
+          })
+        }
+      } catch (error) {
+        await removeStagedAttachmentFiles(staged.map((item) => item.id))
+        return validationFailure(error instanceof Error ? error.message : '添加附件失败')
+      }
+      return ok({ attachments: staged })
+    },
+
+    'compose:discardAttachments': async (payload) => {
+      const parsed = parsePayload(discardAttachmentsSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const removed = await removeStagedAttachmentFiles(parsed.data.ids)
+      return ok({ removed })
+    },
+
     'send:queue': async (payload) => {
       const parsed = parsePayload(sendQueueSchema, payload)
       if (!parsed.ok) return parsed.failure
@@ -2504,7 +2750,39 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       }
       const secret = revealAccountSecret(account)
       if (!secret.ok) return secret.failure
-      const id = outbox.enqueue(input.accountId, input.draft, { scheduledAt: input.scheduledAt, clientToken: input.clientToken })
+      const draft: OutboxDraft = {
+        subject: input.draft.subject,
+        bodyText: input.draft.bodyText,
+        bodyHtml: input.draft.bodyHtml,
+        to: input.draft.to,
+        cc: input.draft.cc,
+        bcc: input.draft.bcc,
+      }
+      if (input.draft.attachments && input.draft.attachments.length > 0) {
+        let totalBytes = 0
+        const resolved: NonNullable<OutboxDraft['attachments']> = []
+        for (const attachment of input.draft.attachments) {
+          if (!attachment.stagedId) {
+            return validationFailure(`附件「${attachment.filename}」缺少本地暂存文件，请重新添加后再发送`)
+          }
+          const filePath = resolveStagedAttachmentPath(attachment.stagedId)
+          if (!filePath) return validationFailure(`附件「${attachment.filename}」暂存位置无效，请重新添加后再发送`)
+          let stat
+          try {
+            stat = await fsPromises.stat(filePath)
+          } catch {
+            return validationFailure(`附件「${attachment.filename}」已过期或不存在，请重新添加后再发送`)
+          }
+          if (!stat.isFile()) return validationFailure(`附件「${attachment.filename}」不是有效文件，请重新添加后再发送`)
+          totalBytes += stat.size
+          if (totalBytes > MAX_SEND_ATTACHMENT_BYTES) {
+            return validationFailure('附件总大小超过 25MB 上限，请移除部分附件后重新发送')
+          }
+          resolved.push({ filename: attachment.filename, size: stat.size, stagedId: attachment.stagedId })
+        }
+        draft.attachments = resolved
+      }
+      const id = outbox.enqueue(input.accountId, draft, { scheduledAt: input.scheduledAt, clientToken: input.clientToken })
       let row = outbox.get(id)
       if (row.state === 'queued') {
         row = await processOutboxRow(id)
@@ -2544,10 +2822,13 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     'send:confirm': async (payload) => {
       const parsed = parsePayload(sendIdSchema, payload)
       if (!parsed.ok) return parsed.failure
-      const row = db.prepare('SELECT state FROM outbox WHERE id = ?').get(parsed.data.id) as { state: string } | undefined
+      const row = db.prepare('SELECT state, draft_json FROM outbox WHERE id = ?').get(parsed.data.id) as
+        | { state: string; draft_json: string }
+        | undefined
       if (!row) return notFoundFailure('发件记录不存在')
       if (row.state !== 'maybe_sent') return validationFailure('仅「可能已发出」的邮件需要确认')
       outbox.confirmMaybeSent(parsed.data.id)
+      await removeStagedAttachmentFiles(stagedIdsFromDraft(row.draft_json))
       return ok({ state: 'sent' as SendState })
     },
 

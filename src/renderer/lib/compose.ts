@@ -91,7 +91,7 @@ export interface ComposeDraft {
   subject: string
   bodyHtml: string
   bodyText: string
-  attachments: Array<{ id: string; name: string; sizeBytes?: number }>
+  attachments: Array<{ id: string; name: string; sizeBytes?: number; stagedId?: string }>
   scheduled: boolean
   sendAt?: string | null
 }
@@ -113,7 +113,17 @@ export function htmlToPlainText(html: string): string {
 
 // 幂等令牌：同一写信会话的重复提交（连点/请求重放）只投递一次；内容变化视为新的发送意图
 export function composeClientToken(baseToken: string, draft: ComposeDraft): string {
-  const payload = [draft.accountId, draft.subject, draft.to.join(','), draft.cc.join(','), draft.bodyText].join('|')
+  const payload = [
+    draft.accountId,
+    draft.subject,
+    draft.to.join(','),
+    draft.cc.join(','),
+    draft.bcc.join(','),
+    draft.bodyText,
+    draft.attachments
+      .map((attachment) => `${attachment.name}:${attachment.stagedId ?? attachment.id}:${attachment.sizeBytes ?? 0}`)
+      .join(','),
+  ].join('|')
   let hash = 2166136261
   for (let i = 0; i < payload.length; i += 1) {
     hash ^= payload.charCodeAt(i)
@@ -135,6 +145,7 @@ export function buildOutboxRequest(draft: ComposeDraft, baseToken?: string): Sen
       attachments: draft.attachments.map((attachment) => ({
         filename: attachment.name,
         size: attachment.sizeBytes,
+        ...(attachment.stagedId ? { stagedId: attachment.stagedId } : {}),
       })),
     },
   }

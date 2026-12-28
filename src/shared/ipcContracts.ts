@@ -298,7 +298,7 @@ export interface SendQueueDraft {
   to: string[]
   cc: string[]
   bcc?: string[]
-  attachments?: Array<{ filename: string; size?: number }>
+  attachments?: Array<{ filename: string; size?: number; stagedId?: string; contentType?: string }>
 }
 
 export interface SendQueueRequest {
@@ -505,6 +505,7 @@ export interface DraftDto {
   bcc: string[]
   bodyText: string
   bodyHtml: string | null
+  attachments: Array<{ id: string; name: string; sizeBytes: number }>
   updatedAt: number
 }
 
@@ -539,6 +540,9 @@ export interface IpcResponseMap {
   'mail:folderAction': IpcResult<FolderActionResponse>
   'mail:getThread': IpcResult<GetThreadResponse>
   'mail:fetchBody': IpcResult<FetchBodyResponse>
+  'mail:downloadAttachment': IpcResult<{
+    attachment: { name: string; contentType: string; size: number; contentBase64: string }
+  }>
   'mail:applyAction': IpcResult<ApplyActionResponse>
   'mail:label': IpcResult<LabelResponse>
   'mail:print': IpcResult<PrintEmailResponse>
@@ -550,6 +554,10 @@ export interface IpcResponseMap {
   'outbox:list': IpcResult<{ items: OutboxItemDto[] }>
   'drafts:save': IpcResult<{ draft: DraftDto }>
   'drafts:list': IpcResult<{ drafts: DraftDto[] }>
+  'compose:pickAttachments': IpcResult<{
+    attachments: Array<{ id: string; name: string; sizeBytes: number }>
+  }>
+  'compose:discardAttachments': IpcResult<{ removed: number }>
   'drafts:delete': IpcResult<{ deleted: boolean }>
   'search:query': IpcResult<SearchResult>
   'search:semantic': IpcResult<SearchResult>

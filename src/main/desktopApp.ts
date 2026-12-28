@@ -447,6 +447,20 @@ async function setupIpc(): Promise<void> {
     openExternal: (url) => shell.openExternal(url),
     vault: new VaultService(db, crypto),
     connectivity: createDefaultConnectivityTester(),
+    attachmentStagingDir: path.join(app.getPath('userData'), 'attachment-staging'),
+    pickAttachmentFiles: async () => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      const result = win
+        ? await dialog.showOpenDialog(win, {
+            title: '选择邮件附件',
+            properties: ['openFile', 'multiSelections'],
+          })
+        : await dialog.showOpenDialog({
+            title: '选择邮件附件',
+            properties: ['openFile', 'multiSelections'],
+          })
+      return result.canceled ? [] : result.filePaths
+    },
     checkForUpdates: async () => {
       const result = await updateService.checkForUpdates({ currentVersion: app.getVersion() })
       trustedUpdate = result

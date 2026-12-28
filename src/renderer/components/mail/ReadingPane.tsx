@@ -182,6 +182,8 @@ export function ReadingPane({
   const [newLabelName, setNewLabelName] = useState('')
   const [newLabelBusy, setNewLabelBusy] = useState(false)
   const [threadMessages, setThreadMessages] = useState<Email[] | null>(null)
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null)
+  const [downloadingAll, setDownloadingAll] = useState(false)
 
   useEffect(() => {
     if (source !== 'live') return
@@ -261,6 +263,72 @@ export function ReadingPane({
 
   const icsAttachment = email.attachments.find((a) => a.kind === 'calendar')
   const quoteCollapsed = isQuoteCollapsed(quoteOpen, quoteSplit.hasQuote)
+
+  function saveAttachmentToDisk(name: string, contentType: string, contentBase64: string) {
+    const binary = atob(contentBase64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    const url = URL.createObjectURL(new Blob([bytes], { type: contentType || 'application/octet-stream' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = name
+    anchor.rel = 'noopener'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  }
+
+  async function downloadAttachment(attachment: Email['attachments'][number]): Promise<boolean> {
+    if (source !== 'live') {
+      toast.info('演示模式不提供真实附件下载')
+      return false
+    }
+    try {
+      const res = await invoke('mail:downloadAttachment', {
+        messageId: email.id,
+        attachmentId: attachment.id,
+      })
+      if (!res.ok) {
+        toast.error(res.message ?? `无法下载 ${attachment.name}`)
+        return false
+      }
+      saveAttachmentToDisk(res.attachment.name, res.attachment.contentType, res.attachment.contentBase64)
+      toast.success(`已开始下载 ${res.attachment.name}`)
+      return true
+    } catch (error) {
+      toast.error(error instanceof Error ? `下载失败：${error.message}` : '下载失败，请稍后重试')
+      return false
+    }
+  }
+
+  async function downloadOne(attachment: Email['attachments'][number]) {
+    if (downloadingAttachmentId || downloadingAll) return
+    setDownloadingAttachmentId(attachment.id)
+    try {
+      await downloadAttachment(attachment)
+    } finally {
+      setDownloadingAttachmentId(null)
+    }
+  }
+
+  async function downloadAllAttachments() {
+    if (source !== 'live' || downloadingAll || downloadingAttachmentId) return
+    setDownloadingAll(true)
+    let succeeded = 0
+    try {
+      for (const attachment of email.attachments) {
+        if (await downloadAttachment(attachment)) succeeded += 1
+      }
+    } finally {
+      setDownloadingAll(false)
+    }
+    if (succeeded === email.attachments.length) {
+      toast.success(`已开始下载全部 ${succeeded} 个附件`)
+    } else if (succeeded > 0) {
+      toast.error(`已下载 ${succeeded}/${email.attachments.length} 个附件，其余下载失败`)
+    }
+  }
 
   async function applyLabel(name: string, value: boolean) {
     const labelName = name.trim()
@@ -634,10 +702,12 @@ export function ReadingPane({
                 <Button
                   variant="ghost"
                   size="xs"
-                  onClick={() => toast.success('已开始下载全部附件到「下载」目录')}
+                  disabled={source !== 'live' || downloadingAll || downloadingAttachmentId !== null}
+                  title={source === 'live' ? '按需从服务器获取并下载全部附件' : '演示模式不提供真实附件下载'}
+                  onClick={() => void downloadAllAttachments()}
                 >
                   <DownloadIcon data-icon="inline-start" />
-                  全部下载
+                  {downloadingAll ? '下载中…' : '全部下载'}
                 </Button>
               </div>
               <div className="flex flex-col gap-1.5">
@@ -672,16 +742,19 @@ export function ReadingPane({
                       <Button
                         variant="ghost"
                         size="xs"
-                        onClick={() => toast.info(`正在预览 ${attachment.name}`)}
+                        disabled
+                        title="附件预览尚在开发中；可先下载后在本地打开"
                       >
                         预览
                       </Button>
                       <Button
                         variant="ghost"
                         size="xs"
-                        onClick={() => toast.info('附件下载将在后续版本提供')}
+                        disabled={source !== 'live' || downloadingAll || downloadingAttachmentId !== null}
+                        title={source === 'live' ? '按需从服务器获取并下载附件' : '演示模式不提供真实附件下载'}
+                        onClick={() => void downloadOne(attachment)}
                       >
-                        下载
+                        {downloadingAttachmentId === attachment.id ? '下载中…' : '下载'}
                       </Button>
                     </div>
                   )

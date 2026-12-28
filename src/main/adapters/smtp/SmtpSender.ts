@@ -49,6 +49,14 @@ export class SmtpSender {
 
   async send(draft: OutboxDraft): Promise<SmtpMessageInfo> {
     const create = this.options.createTransport ?? defaultCreateTransport
+    const attachments = (draft.attachments ?? []).map((attachment) => {
+      if (!attachment.path) throw new Error(`附件「${attachment.filename}」缺少本地暂存文件，请重新添加后再发送`)
+      return {
+        filename: attachment.filename,
+        path: attachment.path,
+        ...(attachment.contentType ? { contentType: attachment.contentType } : {}),
+      }
+    })
     const transport = create(this.options.config)
     try {
       const info = await transport.sendMail({
@@ -59,6 +67,7 @@ export class SmtpSender {
         subject: draft.subject,
         text: draft.bodyText,
         html: draft.bodyHtml,
+        ...(attachments.length > 0 ? { attachments } : {}),
       })
       return { messageId: info.messageId }
     } finally {
