@@ -76,6 +76,10 @@ export interface ImapClientLike {
   search?(query: Record<string, unknown>, options?: { uid?: boolean }): Promise<number[] | false>
   // 云端写回：永久删除（标记 \Deleted 并 expunge）
   messageDelete?(range: string, options?: { uid?: boolean }): Promise<unknown>
+  // 云端目录管理（可选，供自定义目录远端 CRUD）
+  mailboxCreate?(path: string): Promise<unknown>
+  mailboxRename?(path: string, newPath: string): Promise<unknown>
+  mailboxDelete?(path: string): Promise<unknown>
   on(event: string, listener: (...args: unknown[]) => void): void
   idle?(): Promise<boolean>
 }
@@ -230,6 +234,9 @@ export function createImapFlowClient(config: ImapAdapterConfig): ImapClientLike 
     messageDelete: async (range, options) => {
       return await flow.messageDelete(range, options as never)
     },
+    mailboxCreate: async (path) => await flow.mailboxCreate(path),
+    mailboxRename: async (path, newPath) => await flow.mailboxRename(path, newPath),
+    mailboxDelete: async (path) => await flow.mailboxDelete(path),
     search: async (query, options) => await flow.search(query as never, options as never),
     fetch: (range, query, options) => flow.fetch(range, query as never, options as never) as unknown as AsyncIterable<ImapFetchMessage>,
     fetchOne: async (range, query, options) => (await flow.fetchOne(range, query as never, options as never)) as unknown as ImapFetchMessage | false,
@@ -443,6 +450,29 @@ export class ImapAdapter {
     if (!message) throw new Error(`未找到 UID 为 ${uid} 的邮件`)
     const raw = Buffer.isBuffer(message.source) ? message.source : Buffer.from(message.source ?? '')
     return { raw, oversized: raw.length > this.maxRawBytes }
+  }
+
+  async createFolder(folderPath: string): Promise<void> {
+    const client = await this.connectedClient()
+    if (!client.mailboxCreate) throw new Error('当前 IMAP 客户端不支持创建目录')
+    if (!folderPath.trim() || /[\r\n]/.test(folderPath)) throw new Error('目录路径无效')
+    await client.mailboxCreate(folderPath)
+  }
+
+  async renameFolder(folderPath: string, newPath: string): Promise<void> {
+    const client = await this.connectedClient()
+    if (!client.mailboxRename) throw new Error('当前 IMAP 客户端不支持重命名目录')
+    if (!folderPath.trim() || !newPath.trim() || /[\r\n]/.test(folderPath) || /[\r\n]/.test(newPath)) {
+      throw new Error('目录路径无效')
+    }
+    await client.mailboxRename(folderPath, newPath)
+  }
+
+  async deleteFolder(folderPath: string): Promise<void> {
+    const client = await this.connectedClient()
+    if (!client.mailboxDelete) throw new Error('当前 IMAP 客户端不支持删除目录')
+    if (!folderPath.trim() || /[\r\n]/.test(folderPath)) throw new Error('目录路径无效')
+    await client.mailboxDelete(folderPath)
   }
 
   async idle(onChange: (event: ImapChangeEvent) => void): Promise<void> {

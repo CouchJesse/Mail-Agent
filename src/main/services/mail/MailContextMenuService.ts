@@ -16,6 +16,7 @@ interface FolderRow {
   name: string
   role: string
   parent_id: string | null
+  delimiter: string | null
   hidden: number
   created_at: number
   updated_at: number
@@ -62,33 +63,68 @@ export class MailContextMenuService {
     return value
   }
 
-  createFolder(input: { accountId: string; parentFolderId: string; name: string }): FolderDto {
+  createFolder(
+    input: { accountId: string; parentFolderId: string; name: string },
+    remote?: { path: string; delimiter: string },
+  ): FolderDto {
     const name = this.requiredName(input.name)
     const parent = this.folder(input.parentFolderId)
     if (parent.account_id !== input.accountId) throw new Error('父目录不属于当前邮箱账号')
     const now = this.now()
     const id = this.createId('folder')
     this.db.prepare(
-      `INSERT INTO folders(id, account_id, remote_path, name, role, parent_id, hidden, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, 'custom', ?, 0, ?, ?)`,
-    ).run(id, input.accountId, name, input.parentFolderId, now, now)
+      `INSERT INTO folders(id, account_id, remote_path, name, role, parent_id, delimiter, hidden, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'custom', ?, ?, 0, ?, ?)`,
+    ).run(id, input.accountId, remote?.path ?? null, name, input.parentFolderId, remote?.delimiter ?? null, now, now)
     return this.toDto(this.folder(id))
   }
 
-  renameFolder(folderId: string, name: string): FolderDto {
+  renameFolder(folderId: string, name: string, options: { remotePath?: string } = {}): FolderDto {
     const value = this.requiredName(name)
-    const folder = this.folder(folderId)
-    if (folder.role !== 'custom') throw new Error('系统目录不能重命名')
-    this.db.prepare('UPDATE folders SET name = ?, updated_at = ? WHERE id = ?').run(value, this.now(), folderId)
-    return this.toDto(this.folder(folderId))
+    return this.db.transaction(() => {
+      const folder = this.folder(folderId)
+      if (folder.role !== 'custom') throw new Error('系统目录不能重命名')
+      const now = this.now()
+      if (options.remotePath && folder.remote_path) {
+        const oldPath = folder.remote_path
+        const newPath = options.remotePath
+        const delimiter = folder.delimiter || '/'
+        const childPrefix = oldPath + delimiter
+        const rows = this.db
+          .prepare('SELECT id, remote_path FROM folders WHERE account_id = ? AND remote_path IS NOT NULL')
+          .all(folder.account_id) as Array<{ id: string; remote_path: string }>
+        const updateRemote = this.db.prepare('UPDATE folders SET remote_path = ?, updated_at = ? WHERE id = ?')
+        for (const row of rows) {
+          if (row.id === folderId || !row.remote_path.startsWith(childPrefix)) continue
+          updateRemote.run(newPath + row.remote_path.slice(oldPath.length), now, row.id)
+        }
+        this.db
+          .prepare('UPDATE folders SET name = ?, remote_path = ?, updated_at = ? WHERE id = ?')
+          .run(value, newPath, now, folderId)
+      } else {
+        this.db.prepare('UPDATE folders SET name = ?, updated_at = ? WHERE id = ?').run(value, now, folderId)
+      }
+      return this.toDto(this.folder(folderId))
+    })()
   }
 
-  private descendantFolderIds(folderId: string): string[] {
+  descendantFolderIds(folderId: string): string[] {
+    const root = this.folder(folderId)
     const ids = [folderId]
     for (let index = 0; index < ids.length; index += 1) {
       const children = this.db.prepare('SELECT id FROM folders WHERE parent_id = ?').all(ids[index]) as Array<{ id: string }>
       for (const child of children) {
         if (!ids.includes(child.id)) ids.push(child.id)
+      }
+    }
+    // 远端层级不一定已映射为 parent_id（历史数据）；按远端路径前缀补全目录树。
+    if (root.remote_path) {
+      const prefix = root.remote_path + (root.delimiter || '/')
+      const remoteRows = this.db
+        .prepare('SELECT id, remote_path FROM folders WHERE account_id = ? AND remote_path IS NOT NULL')
+        .all(root.account_id) as Array<{ id: string; remote_path: string }>
+      for (const row of remoteRows) {
+        if (row.remote_path.startsWith(prefix) && !ids.includes(row.id)) ids.push(row.id)
       }
     }
     return ids
@@ -100,18 +136,30 @@ export class MailContextMenuService {
     return row
   }
 
-  deleteFolder(folderId: string): { deletedFolderIds: string[]; affectedMessages: number } {
+  deleteFolder(
+    folderId: string,
+    options: { purgeMessages?: boolean } = {},
+  ): { deletedFolderIds: string[]; affectedMessages: number } {
     return this.db.transaction(() => {
       const folder = this.folder(folderId)
       if (folder.role !== 'custom') throw new Error('系统目录不能删除')
       const deletedFolderIds = this.descendantFolderIds(folderId)
       const placeholders = deletedFolderIds.map(() => '?').join(',')
-      const trash = this.trashFolder(folder.account_id)
-      const moved = this.db.prepare(
-        `UPDATE messages SET folder_id = ?, updated_at = ?, data_version = ? WHERE folder_id IN (${placeholders})`,
-      ).run(trash.id, this.now(), this.write.nextVersion(), ...deletedFolderIds).changes
+      let affectedMessages = 0
+      if (options.purgeMessages) {
+        // 远端 DELETE 已让服务端邮件不可恢复，本地镜像同步清理，不能假装它们仍在已删除中可恢复。
+        affectedMessages = this.db.prepare(
+          `DELETE FROM messages WHERE folder_id IN (${placeholders})`,
+        ).run(...deletedFolderIds).changes
+        if (affectedMessages > 0) this.write.nextVersion()
+      } else {
+        const trash = this.trashFolder(folder.account_id)
+        affectedMessages = this.db.prepare(
+          `UPDATE messages SET folder_id = ?, updated_at = ?, data_version = ? WHERE folder_id IN (${placeholders})`,
+        ).run(trash.id, this.now(), this.write.nextVersion(), ...deletedFolderIds).changes
+      }
       this.db.prepare(`DELETE FROM folders WHERE id IN (${placeholders})`).run(...deletedFolderIds)
-      return { deletedFolderIds, affectedMessages: moved }
+      return { deletedFolderIds, affectedMessages }
     })()
   }
 

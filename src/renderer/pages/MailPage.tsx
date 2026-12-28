@@ -1097,7 +1097,9 @@ export function MailPage() {
       const messages: Partial<Record<FolderMenuAction, string>> = {
         create: `已创建子文件夹「${name?.trim()}」`,
         rename: `已重命名为「${name?.trim()}」`,
-        delete: `目录已删除，${res.affectedMessages ?? 0} 封邮件已移入已删除`,
+        delete: res.mode === 'purge'
+          ? `目录已删除，${res.affectedMessages ?? 0} 封邮件已永久移除`
+          : `目录已删除，${res.affectedMessages ?? 0} 封邮件已移入已删除`,
         empty: res.mode === 'purge' ? `已永久删除 ${res.affected ?? 0} 封邮件` : `目录已清空，${res.affected ?? 0} 封邮件已移入已删除`,
         markSeen: `已将 ${res.affected ?? 0} 封邮件标记为已读`,
       }
@@ -1141,8 +1143,8 @@ export function MailPage() {
     if (action === 'delete') {
       setConfirmAction({
         title: `删除目录「${target.folder.name}」？`,
-        description: '该目录及其子目录将被删除，其中的邮件会先移入“已删除”，之后仍可恢复。系统目录不可删除。',
-        confirmLabel: '删除目录',
+        description: '该目录及其子目录将被删除。已同步到服务器的目录会在服务器上永久删除，其中邮件无法恢复；仅本地目录中的邮件会移入“已删除”。系统目录不可删除。',
+        confirmLabel: '删除目录（远端不可恢复）',
         run: () => performFolderAction(action, target),
       })
       return

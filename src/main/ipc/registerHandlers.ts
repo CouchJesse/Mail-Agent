@@ -108,6 +108,9 @@ export interface ImapSyncClientLike extends SyncAdapterLike {
   deleteMessage?(target: RemoteOpTarget, trashFolder: string): Promise<MoveOutcome | void>
   resolveMovedUid?(folderRemotePath: string, messageId: string): Promise<number | null>
   purgeMessage?(target: RemoteOpTarget): Promise<void>
+  createFolder?(folderPath: string): Promise<void>
+  renameFolder?(folderPath: string, newPath: string): Promise<void>
+  deleteFolder?(folderPath: string): Promise<void>
 }
 
 export interface IpcHandlerDeps {
@@ -1200,6 +1203,34 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
 
   const normalizeSecurity = (value: string | null): 'ssl' | 'starttls' | 'none' =>
     value === 'starttls' ? 'starttls' : value === 'none' ? 'none' : 'ssl'
+
+  // 目录远端操作需要一条独立的短连接；与后台回写/收信使用相同的凭据与安全配置。
+  const runWithAccountImap = async <T>(
+    accountId: string,
+    action: (adapter: ImapSyncClientLike) => Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false; failure: IpcFailure }> => {
+    const account = getAccountRow(accountId)
+    if (!account || account.type !== 'imap' || !account.imap_host || !account.imap_port) {
+      return { ok: false, failure: { ok: false, code: 'NOT_AVAILABLE', message: '仅已配置 IMAP 的账号支持远端目录操作' } }
+    }
+    const secret = revealAccountSecret(account)
+    if (!secret.ok) return { ok: false, failure: secret.failure }
+    const adapter = createImapClient({
+      host: account.imap_host,
+      port: account.imap_port,
+      security: normalizeSecurity(account.imap_security),
+      username: account.username || account.email,
+      password: secret.password,
+      timeoutMs: 20_000,
+    })
+    try {
+      return { ok: true, value: await action(adapter) }
+    } catch (error) {
+      return { ok: false, failure: domainFailure(error) }
+    } finally {
+      await adapter.logout().catch(() => undefined)
+    }
+  }
 
   // 附件只能从受控暂存目录按 UUID 解析，绝不接受渲染层传入的任意文件路径。
   const resolveStagedAttachmentPath = (stagedId: string): string | null => {
@@ -2349,23 +2380,146 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         const row = db.prepare('SELECT account_id FROM folders WHERE id = ?').get(folderId) as { account_id: string } | undefined
         return row?.account_id ?? null
       }
+      const readFolder = (folderId: string) =>
+        db
+          .prepare('SELECT id, account_id, remote_path, role, delimiter, parent_id, name FROM folders WHERE id = ?')
+          .get(folderId) as
+          | {
+              id: string
+              account_id: string
+              remote_path: string | null
+              role: string
+              delimiter: string | null
+              parent_id: string | null
+              name: string
+            }
+          | undefined
+      const normalizeRemoteFolderName = (
+        raw: string,
+        delimiter: string,
+      ): { name: string } | { failure: IpcFailure } => {
+        const name = raw.trim()
+        if (!name) return { failure: validationFailure('目录名称不能为空') }
+        if (name.length > 80) return { failure: validationFailure('目录名称不能超过 80 个字符') }
+        if (/[\u0000-\u001f\u007f]/.test(name)) return { failure: validationFailure('目录名称包含非法字符') }
+        if (delimiter && name.includes(delimiter)) {
+          return { failure: validationFailure(`目录名称不能包含服务器分隔符「${delimiter}」`) }
+        }
+        return { name }
+      }
       try {
         switch (parsed.data.action) {
           case 'create': {
+            const parent = readFolder(parsed.data.parentFolderId)
+            if (!parent) return notFoundFailure('父目录不存在或已被删除')
+            if (parent.account_id !== parsed.data.accountId) {
+              return validationFailure('父目录不属于当前邮箱账号')
+            }
+            const account = getAccountRow(parsed.data.accountId)
+            if (account?.type === 'imap' && parent.remote_path) {
+              const delimiter = parent.delimiter || '/'
+              const normalized = normalizeRemoteFolderName(parsed.data.name, delimiter)
+              if ('failure' in normalized) return normalized.failure
+              const remotePath = `${parent.remote_path}${delimiter}${normalized.name}`
+              const createInput = {
+                accountId: parsed.data.accountId,
+                parentFolderId: parsed.data.parentFolderId,
+                name: normalized.name,
+              }
+              const run = await runWithAccountImap(account.id, async (adapter) => {
+                if (!adapter.createFolder) throw new Error('当前 IMAP 客户端不支持创建目录')
+                await adapter.createFolder(remotePath)
+                try {
+                  return service.createFolder(createInput, { path: remotePath, delimiter })
+                } catch (error) {
+                  // 本地入库失败时回滚已创建的远端目录，避免留下用户看不到的空目录。
+                  if (adapter.deleteFolder) await adapter.deleteFolder(remotePath).catch(() => undefined)
+                  throw error
+                }
+              })
+              if (!run.ok) return run.failure
+              recountAccountFolders(run.value.accountId)
+              logSync({ scope: 'sync', accountId: account.id, message: `已创建远端目录：${remotePath}` })
+              return ok({ folder: run.value })
+            }
             const folder = service.createFolder(parsed.data)
             recountAccountFolders(folder.accountId)
             return ok({ folder })
           }
           case 'rename': {
+            const folderRow = readFolder(parsed.data.folderId)
+            if (!folderRow) return notFoundFailure('目录不存在或已被删除')
+            const account = getAccountRow(folderRow.account_id)
+            if (account?.type === 'imap' && folderRow.remote_path) {
+              if (folderRow.role !== 'custom') return validationFailure('系统目录不能重命名')
+              const delimiter = folderRow.delimiter || '/'
+              const normalized = normalizeRemoteFolderName(parsed.data.name, delimiter)
+              if ('failure' in normalized) return normalized.failure
+              const oldRemotePath = folderRow.remote_path
+              const separatorIndex = oldRemotePath.lastIndexOf(delimiter)
+              const newPath = separatorIndex >= 0
+                ? oldRemotePath.slice(0, separatorIndex + delimiter.length) + normalized.name
+                : normalized.name
+              const run = await runWithAccountImap(account.id, async (adapter) => {
+                if (!adapter.renameFolder) throw new Error('当前 IMAP 客户端不支持重命名目录')
+                await adapter.renameFolder(oldRemotePath, newPath)
+                try {
+                  return service.renameFolder(folderRow.id, normalized.name, { remotePath: newPath })
+                } catch (error) {
+                  await adapter.renameFolder(newPath, oldRemotePath).catch(() => undefined)
+                  throw error
+                }
+              })
+              if (!run.ok) return run.failure
+              recountAccountFolders(run.value.accountId)
+              logSync({ scope: 'sync', accountId: account.id, message: `已重命名远端目录：${oldRemotePath} → ${newPath}` })
+              return ok({ folder: run.value })
+            }
             const folder = service.renameFolder(parsed.data.folderId, parsed.data.name)
             recountAccountFolders(folder.accountId)
             return ok({ folder })
           }
           case 'delete': {
-            const accountId = accountOfFolder(parsed.data.folderId)
+            const folderRow = readFolder(parsed.data.folderId)
+            if (!folderRow) return notFoundFailure('目录不存在或已被删除')
+            const account = getAccountRow(folderRow.account_id)
+            if (account?.type === 'imap' && folderRow.remote_path) {
+              if (folderRow.role !== 'custom') return validationFailure('系统目录不能删除')
+              const localFolderIds = service.descendantFolderIds(folderRow.id)
+              const localPlaceholders = localFolderIds.map(() => '?').join(',')
+              const threads = db
+                .prepare(`SELECT DISTINCT thread_id FROM messages WHERE folder_id IN (${localPlaceholders})`)
+                .all(...localFolderIds) as Array<{ thread_id: string }>
+              const run = await runWithAccountImap(account.id, async (adapter) => {
+                if (!adapter.deleteFolder) throw new Error('当前 IMAP 客户端不支持删除目录')
+                const remoteFolders = await adapter.listFolders()
+                const delimiter = folderRow.delimiter || '/'
+                const prefix = folderRow.remote_path + delimiter
+                const targets = remoteFolders
+                  .filter((item) => item.path === folderRow.remote_path || item.path.startsWith(prefix))
+                  .sort((a, b) => b.path.length - a.path.length)
+                if (!targets.some((item) => item.path === folderRow.remote_path)) {
+                  throw new Error('服务器上未找到该目录，可能已被其他客户端删除，请刷新目录')
+                }
+                // 先删最深的子目录，再删根目录；服务端 DELETE 会永久移除邮件。
+                for (const target of targets) await adapter.deleteFolder(target.path)
+                return targets.length
+              })
+              if (!run.ok) return run.failure
+              // 服务端已删除，本地镜像必须同步清除，而不是把本地副本移入“已删除”假装可恢复。
+              const result = service.deleteFolder(folderRow.id, { purgeMessages: true })
+              for (const thread of threads) refreshThread(db, thread.thread_id)
+              recountAccountFolders(account.id)
+              logSync({
+                scope: 'sync',
+                accountId: account.id,
+                message: `已删除远端目录 ${folderRow.remote_path}（含 ${run.value} 个子目录），本地移除 ${result.affectedMessages} 封邮件`,
+              })
+              return ok({ ...result, mode: 'purge' as const })
+            }
             const result = service.deleteFolder(parsed.data.folderId)
-            if (accountId) recountAccountFolders(accountId)
-            return ok(result)
+            if (folderRow.account_id) recountAccountFolders(folderRow.account_id)
+            return ok({ ...result, mode: 'trash' as const })
           }
           case 'empty': {
             const accountId = accountOfFolder(parsed.data.folderId)

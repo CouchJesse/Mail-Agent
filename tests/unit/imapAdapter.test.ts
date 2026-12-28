@@ -173,6 +173,30 @@ describe('ImapAdapter', () => {
     expect(search).toHaveBeenCalledTimes(1)
   })
 
+  it('creates, renames and deletes remote folders through IMAP mailbox commands', async () => {
+    const client = createFakeClient([])
+    const mailboxCreate = vi.fn(async (path: string) => ({ path }))
+    const mailboxRename = vi.fn(async (path: string, newPath: string) => ({ path, newPath }))
+    const mailboxDelete = vi.fn(async (path: string) => ({ path }))
+    client.mailboxCreate = mailboxCreate
+    client.mailboxRename = mailboxRename
+    client.mailboxDelete = mailboxDelete
+    const adapter = new ImapAdapter(config, () => client)
+
+    await adapter.createFolder('INBOX/项目')
+    await adapter.renameFolder('INBOX/项目', 'INBOX/新项目')
+    await adapter.deleteFolder('INBOX/新项目')
+    expect(mailboxCreate).toHaveBeenCalledWith('INBOX/项目')
+    expect(mailboxRename).toHaveBeenCalledWith('INBOX/项目', 'INBOX/新项目')
+    expect(mailboxDelete).toHaveBeenCalledWith('INBOX/新项目')
+
+    await expect(adapter.createFolder('INBOX/坏\r\n目录')).rejects.toThrow('目录路径无效')
+    expect(mailboxCreate).toHaveBeenCalledTimes(1)
+
+    const plain = createFakeClient([])
+    await expect(new ImapAdapter(config, () => plain).createFolder('INBOX/子目录')).rejects.toThrow('不支持创建目录')
+  })
+
   it('maps idle events to incremental change callbacks', async () => {
     const client = createFakeClient([message(1)])
     const adapter = new ImapAdapter(config, () => client)
