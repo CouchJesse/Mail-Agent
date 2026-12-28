@@ -72,6 +72,21 @@ describe('SEC-02 通用 settings 通道权限收紧', () => {
     const tooLarge = await handlers['settings:set']({ key: 'ui.tooLarge', value: 'x'.repeat(64 * 1024 + 1) })
     expect(tooLarge).toMatchObject({ ok: false, code: 'INPUT_TOO_LARGE' })
   })
+
+  it('允许 shell 启动/托盘设置，并在保存后通知桌面端即时应用', async () => {
+    const changed: Array<[string, unknown]> = []
+    const handlers = createIpcHandlers(db, {
+      onSettingChanged: (key, value) => changed.push([key, value]),
+    })
+    expect(await handlers['settings:set']({ key: 'shell.autoLaunch', value: true })).toEqual({ ok: true })
+    expect(await handlers['settings:get']({ key: 'shell.autoLaunch' })).toEqual({ ok: true, value: true })
+    expect(await handlers['settings:set']({ key: 'shell.closeToTray', value: false })).toEqual({ ok: true })
+    expect(await handlers['settings:get']({ key: 'shell.closeToTray' })).toEqual({ ok: true, value: false })
+    expect(changed).toEqual([
+      ['shell.autoLaunch', true],
+      ['shell.closeToTray', false],
+    ])
+  })
 })
 
 describe('SEC-03 IPC 发送方校验', () => {

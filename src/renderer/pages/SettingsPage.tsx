@@ -77,6 +77,7 @@ import { AiPrivacyDialog, AiSettingsPanel } from '@/components/settings/AiSettin
 import { AccountDataManager } from '@/components/settings/AccountDataManager'
 import { RulesManager } from '@/components/rules/RulesManager'
 import { useMailStore } from '@/stores/mailStore'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { platformLabel, useDesktopInfo } from '@/lib/desktop'
 import { isMockEnabled } from '@/lib/env'
 import { prototypeMock } from '@/lib/prototypeMock'
@@ -174,6 +175,10 @@ export function SettingsPage() {
   const mailboxLoading = useMailStore((state) => state.loading)
   const loadMailbox = useMailStore((state) => state.loadMailbox)
   const syncMailboxes = useMailStore((state) => state.syncMailboxes)
+  const theme = useSettingsStore((state) => state.theme)
+  const setTheme = useSettingsStore((state) => state.setTheme)
+  const density = useSettingsStore((state) => state.density)
+  const setDensity = useSettingsStore((state) => state.setDensity)
 
   const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null)
   const [updateChecking, setUpdateChecking] = useState(false)
@@ -230,9 +235,10 @@ export function SettingsPage() {
   const [autoLaunch, setAutoLaunch] = useState(false)
   const [closeToTray, setCloseToTray] = useState('tray')
   const [notify, setNotify] = useState(true)
-  const [preview, setPreview] = useState(false)
-  const [dnd, setDnd] = useState(true)
-  const [theme, setTheme] = useState('light')
+  const [preview, setPreview] = useState(true)
+  const [dnd, setDnd] = useState(false)
+  const [dndStart, setDndStart] = useState('22:00')
+  const [dndEnd, setDndEnd] = useState('08:00')
 
   // 写信
   const [signatures, setSignatures] = useState(() => prototypeMock.settingsSignatures.map((item) => ({ ...item })))
@@ -255,6 +261,82 @@ export function SettingsPage() {
   useEffect(() => {
     void loadMailbox()
   }, [loadMailbox])
+
+  // 通用设置：只读写主进程实际支持的键；尚未接入的开关在界面上禁用并标注。
+  useEffect(() => {
+    if (isMockEnabled || !hasDesktopBridge()) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const [auto, close, notifications, previewResult, dndResult, start, end] = await Promise.all([
+          invoke('settings:get', { key: 'shell.autoLaunch' }),
+          invoke('settings:get', { key: 'shell.closeToTray' }),
+          invoke('settings:get', { key: 'ui.notificationsEnabled' }),
+          invoke('settings:get', { key: 'ui.notificationPreview' }),
+          invoke('settings:get', { key: 'ui.dndEnabled' }),
+          invoke('settings:get', { key: 'ui.dndStart' }),
+          invoke('settings:get', { key: 'ui.dndEnd' }),
+        ])
+        if (cancelled) return
+        if (auto.ok && typeof auto.value === 'boolean') setAutoLaunch(auto.value)
+        if (close.ok && typeof close.value === 'boolean') setCloseToTray(close.value ? 'tray' : 'quit')
+        if (notifications.ok && typeof notifications.value === 'boolean') setNotify(notifications.value)
+        if (previewResult.ok && typeof previewResult.value === 'boolean') setPreview(previewResult.value)
+        if (dndResult.ok && typeof dndResult.value === 'boolean') setDnd(dndResult.value)
+        if (start.ok && typeof start.value === 'string') setDndStart(start.value)
+        if (end.ok && typeof end.value === 'string') setDndEnd(end.value)
+      } catch {
+        // 保留默认值
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function saveSetting(key: string, value: unknown): Promise<boolean> {
+    if (isMockEnabled || !hasDesktopBridge()) return true
+    try {
+      const res = await invoke('settings:set', { key, value })
+      if (!res.ok) {
+        toast.error(res.message ?? '设置保存失败')
+        return false
+      }
+      return true
+    } catch {
+      toast.error('无法连接本地服务，设置未保存')
+      return false
+    }
+  }
+
+  async function updateBooleanSetting(
+    key: string,
+    value: boolean,
+    setter: (value: boolean) => void,
+  ): Promise<void> {
+    setter(value)
+    if (await saveSetting(key, value)) return
+    setter(!value)
+  }
+
+  async function updateCloseToTray(value: string): Promise<void> {
+    const previous = closeToTray
+    const next = value === 'quit' ? 'quit' : 'tray'
+    setCloseToTray(next)
+    if (await saveSetting('shell.closeToTray', next === 'tray')) return
+    setCloseToTray(previous)
+  }
+
+  async function updateDndTime(
+    key: 'ui.dndStart' | 'ui.dndEnd',
+    value: string,
+    previous: string,
+    setter: (value: string) => void,
+  ): Promise<void> {
+    setter(value)
+    if (await saveSetting(key, value)) return
+    setter(previous)
+  }
 
   useEffect(() => {
     if (isMockEnabled) return
@@ -414,14 +496,6 @@ export function SettingsPage() {
       toast.success(next ? '已开启附件内容分析' : '已关闭附件内容分析，并清理已缓存的附件提取文本')
     }
   }
-
-  // 数据
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark')
-    return () => {
-      document.documentElement.classList.remove('dark')
-    }
-  }, [theme])
 
   async function checkUpdate() {
     if (updateChecking) return
@@ -766,14 +840,17 @@ export function SettingsPage() {
                       <CardTitle className="text-sm">启动与后台</CardTitle>
                     </CardHeader>
                     <CardContent className="divide-y">
-                      <SettingRow title="开机自动启动" description="登录 Windows 后在后台静默启动">
-                        <Switch checked={autoLaunch} onCheckedChange={setAutoLaunch} />
+                      <SettingRow title="开机自动启动" description="登录 Windows 后在后台静默启动（仅打包版生效）">
+                        <Switch
+                          checked={autoLaunch}
+                          onCheckedChange={(next) => void updateBooleanSetting('shell.autoLaunch', next === true, setAutoLaunch)}
+                        />
                       </SettingRow>
-                      <SettingRow title="启动后最小化到托盘" description="只运行后台同步与提醒">
-                        <Switch defaultChecked />
+                      <SettingRow title="启动后最小化到托盘" description="只运行后台同步与提醒（尚未接入）">
+                        <Switch checked={false} disabled title="启动后最小化尚未接入" />
                       </SettingRow>
                       <SettingRow title="关闭主窗口时" description="托盘常驻时继续收信与提醒">
-                        <Select value={closeToTray} onValueChange={setCloseToTray}>
+                        <Select value={closeToTray} onValueChange={(value) => void updateCloseToTray(value)}>
                           <SelectTrigger size="sm" className="w-36">
                             <SelectValue />
                           </SelectTrigger>
@@ -799,22 +876,53 @@ export function SettingsPage() {
                     </CardHeader>
                     <CardContent className="divide-y">
                       <SettingRow title="新邮件系统通知" description="使用 Windows 系统通知，点击跳转到对应会话">
-                        <Switch checked={notify} onCheckedChange={setNotify} />
+                        <Switch
+                          checked={notify}
+                          onCheckedChange={(next) =>
+                            void updateBooleanSetting('ui.notificationsEnabled', next === true, setNotify)
+                          }
+                        />
                       </SettingRow>
                       <SettingRow title="通知显示发件人与正文预览" description="关闭后仅显示「收到新邮件」">
-                        <Switch checked={preview} onCheckedChange={setPreview} />
+                        <Switch
+                          checked={preview}
+                          onCheckedChange={(next) =>
+                            void updateBooleanSetting('ui.notificationPreview', next === true, setPreview)
+                          }
+                        />
                       </SettingRow>
                       <SettingRow title="勿扰时段" description="时段内不弹出通知，摘要仍会生成">
-                        <Switch checked={dnd} onCheckedChange={setDnd} />
-                        <Input type="time" defaultValue="22:00" className="h-7 w-24 text-xs" disabled={!dnd} />
+                        <Switch
+                          checked={dnd}
+                          onCheckedChange={(next) =>
+                            void updateBooleanSetting('ui.dndEnabled', next === true, setDnd)
+                          }
+                        />
+                        <Input
+                          type="time"
+                          value={dndStart}
+                          onChange={(event) =>
+                            void updateDndTime('ui.dndStart', event.target.value, dndStart, setDndStart)
+                          }
+                          className="h-7 w-24 text-xs"
+                          disabled={!dnd}
+                        />
                         <span className="text-xs text-muted-foreground">至</span>
-                        <Input type="time" defaultValue="08:00" className="h-7 w-24 text-xs" disabled={!dnd} />
+                        <Input
+                          type="time"
+                          value={dndEnd}
+                          onChange={(event) =>
+                            void updateDndTime('ui.dndEnd', event.target.value, dndEnd, setDndEnd)
+                          }
+                          className="h-7 w-24 text-xs"
+                          disabled={!dnd}
+                        />
                       </SettingRow>
-                      <SettingRow title="托盘未读角标" description="在托盘图标上叠加未读数量">
-                        <Switch defaultChecked />
+                      <SettingRow title="托盘未读角标" description="在托盘图标上叠加未读数量（尚未接入）">
+                        <Switch checked={false} disabled title="托盘未读角标尚未接入" />
                       </SettingRow>
-                      <SettingRow title="通知声音" description="新邮件提示音">
-                        <Select defaultValue="soft">
+                      <SettingRow title="通知声音" description="新邮件提示音（尚未接入）">
+                        <Select defaultValue="soft" disabled>
                           <SelectTrigger size="sm" className="w-28">
                             <SelectValue />
                           </SelectTrigger>
@@ -828,15 +936,10 @@ export function SettingsPage() {
                       </SettingRow>
                       <Alert>
                         <CheckCircle2Icon />
-                        <AlertTitle>Windows 通知权限正常</AlertTitle>
+                        <AlertTitle>Windows 系统通知</AlertTitle>
                         <AlertDescription>
-                          系统通知已开启；若未收到提醒，请检查 Windows「专注助手」。
+                          新邮件通知受上方“新邮件系统通知”和勿扰时段控制；若未收到提醒，请检查 Windows 通知权限与「专注助手」。
                         </AlertDescription>
-                        <AlertAction>
-                          <Button variant="outline" size="xs" onClick={() => toast.info('已打开系统通知设置（原型）')}>
-                            打开系统设置
-                          </Button>
-                        </AlertAction>
                       </Alert>
                     </CardContent>
                   </Card>
@@ -850,7 +953,12 @@ export function SettingsPage() {
                     </CardHeader>
                     <CardContent className="divide-y">
                       <SettingRow title="界面主题" description="浅色为默认；深色与跟随系统可用于夜间使用">
-                        <Select value={theme} onValueChange={setTheme}>
+                        <Select
+                          value={theme}
+                          onValueChange={(value) => {
+                            if (value === 'light' || value === 'dark' || value === 'system') setTheme(value)
+                          }}
+                        >
                           <SelectTrigger size="sm" className="w-28">
                             <SelectValue />
                           </SelectTrigger>
@@ -864,20 +972,25 @@ export function SettingsPage() {
                         </Select>
                       </SettingRow>
                       <SettingRow title="列表密度" description="邮件列表与表格的行高">
-                        <Select defaultValue="standard">
+                        <Select
+                          value={density}
+                          onValueChange={(value) => {
+                            if (value === 'comfortable' || value === 'compact') setDensity(value)
+                          }}
+                        >
                           <SelectTrigger size="sm" className="w-24">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectGroup>
-                              <SelectItem value="standard">标准</SelectItem>
+                              <SelectItem value="comfortable">标准</SelectItem>
                               <SelectItem value="compact">紧凑</SelectItem>
                             </SelectGroup>
                           </SelectContent>
                         </Select>
                       </SettingRow>
                       <SettingRow title="界面语言" description="V1.0 仅提供简体中文">
-                        <Select defaultValue="zh-CN">
+                        <Select defaultValue="zh-CN" disabled>
                           <SelectTrigger size="sm" className="w-32">
                             <SelectValue />
                           </SelectTrigger>
@@ -1026,12 +1139,16 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">签名管理（{signatures.length}）</CardTitle>
                       <CardDescription className="text-xs">
-                        签名内容支持富文本与图片；在写信页可按发件账号选择默认签名。
+                        {isMockEnabled
+                          ? '签名内容支持富文本与图片；在写信页可按发件账号选择默认签名。'
+                          : '签名持久化与写信页签名选择尚未接入；当前版本不保存签名编辑。'}
                       </CardDescription>
                       <CardAction>
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={!isMockEnabled}
+                          title={isMockEnabled ? undefined : '签名持久化尚未接入'}
                           onClick={() => {
                             setSignatureDraft({ name: '', account: '工作邮箱', scene: '新邮件 / 回复', content: '' })
                             setSignatureOpen(true)
@@ -1065,6 +1182,8 @@ export function SettingsPage() {
                             <Button
                               variant="ghost"
                               size="xs"
+                              disabled={!isMockEnabled}
+                              title={isMockEnabled ? undefined : '签名持久化尚未接入'}
                               onClick={() => {
                                 setSignatureDraft({
                                   name: sig.name,
@@ -1081,6 +1200,8 @@ export function SettingsPage() {
                             <Button
                               variant="ghost"
                               size="xs"
+                              disabled={!isMockEnabled}
+                              title={isMockEnabled ? undefined : '签名持久化尚未接入'}
                               onClick={() => {
                                 setSignatures((prev) => prev.filter((s) => s.id !== sig.id))
                                 toast.success('签名已删除')
@@ -1098,12 +1219,16 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">模板管理（{templates.length}）</CardTitle>
                       <CardDescription className="text-xs">
-                        模板包含名称、分类、适用范围、主题与正文（支持变量）；写信页可搜索并插入。
+                        {isMockEnabled
+                          ? '模板包含名称、分类、适用范围、主题与正文（支持变量）；写信页可搜索并插入。'
+                          : '模板持久化与写信页模板插入尚未接入；当前版本不保存模板编辑。'}
                       </CardDescription>
                       <CardAction>
                         <Button
                           size="sm"
                           variant="outline"
+                          disabled={!isMockEnabled}
+                          title={isMockEnabled ? undefined : '模板持久化尚未接入'}
                           onClick={() => {
                             setTemplateDraft({ name: '', category: '销售', scope: '全部账号', subject: '' })
                             setTemplateOpen(true)
@@ -1133,6 +1258,8 @@ export function SettingsPage() {
                           <Button
                             variant="ghost"
                             size="xs"
+                            disabled={!isMockEnabled}
+                            title={isMockEnabled ? undefined : '模板持久化尚未接入'}
                             onClick={() => {
                               setTemplates((prev) => prev.filter((t) => t.id !== tpl.id))
                               toast.success('模板已删除')
@@ -1158,10 +1285,19 @@ export function SettingsPage() {
                         title="自动收集陌生联系人"
                         description="仅保存在本机；发件人或收件人不在通讯录时，将邮箱与显示名加入「陌生联系人」分组"
                       >
-                        <Switch checked={autoCollect} onCheckedChange={setAutoCollect} />
+                        <Switch
+                          checked={autoCollect}
+                          disabled={!isMockEnabled}
+                          title={isMockEnabled ? undefined : '自动收集联系人尚未接入'}
+                          onCheckedChange={setAutoCollect}
+                        />
                       </SettingRow>
                       <SettingRow title="仅收集最近 90 天有往来的地址" description="更早的地址不自动收集">
-                        <Switch checked={collect90} onCheckedChange={setCollect90} disabled={!autoCollect} />
+                        <Switch
+                          checked={collect90}
+                          onCheckedChange={setCollect90}
+                          disabled={!isMockEnabled || !autoCollect}
+                        />
                       </SettingRow>
                       <SettingRow title="不自动收集 noreply / no-reply 地址" description="系统通知类地址自动排除">
                         <Switch defaultChecked disabled={!autoCollect} />
@@ -1247,8 +1383,13 @@ export function SettingsPage() {
                         </div>
                       </FieldGroup>
                       <div className="flex items-center gap-2">
-                        <Button size="sm" onClick={() => toast.success('通讯录与日历设置已保存')}>
-                          保存设置
+                        <Button
+                          size="sm"
+                          disabled={!isMockEnabled}
+                          title={isMockEnabled ? undefined : '联系人与日历同步设置尚未接入'}
+                          onClick={() => toast.success('通讯录与日历设置已保存')}
+                        >
+                          {isMockEnabled ? '保存设置' : '保存设置（尚未接入）'}
                         </Button>
                         <Button variant="outline" size="sm" asChild>
                           <Link to="/contacts?dialog=import">打开通讯录导入</Link>

@@ -25,6 +25,7 @@ import {
   TRAY_CONFIRMED_SETTING_KEY,
   buildWindowOptions,
   formatNewMailNotification,
+  isWithinQuietHours,
   mailtoToComposeHash,
   resolveCloseAction,
   trayConfirmedFromSetting,
@@ -93,6 +94,46 @@ function writeSettingFlag(key: string, value: boolean): void {
   }
 }
 
+function readSettingValue(key: string, fallback: unknown): unknown {
+  if (!localDb) return fallback
+  try {
+    const row = localDb.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(key) as
+      | { value_json?: string }
+      | undefined
+    if (!row?.value_json) return fallback
+    return JSON.parse(row.value_json) as unknown
+  } catch {
+    return fallback
+  }
+}
+
+function readSettingBoolean(key: string, fallback: boolean): boolean {
+  const value = readSettingValue(key, fallback)
+  return typeof value === 'boolean' ? value : fallback
+}
+
+function readSettingString(key: string, fallback: string): string {
+  const value = readSettingValue(key, fallback)
+  return typeof value === 'string' ? value : fallback
+}
+
+function isDndActive(now: Date = new Date()): boolean {
+  return (
+    readSettingBoolean('ui.dndEnabled', false) &&
+    isWithinQuietHours(now, readSettingString('ui.dndStart', '22:00'), readSettingString('ui.dndEnd', '08:00'))
+  )
+}
+
+function applyAutoLaunch(enabled: boolean): void {
+  // 开发环境的 electron.exe 不是用户安装路径，不能注册开机启动。
+  if (!app.isPackaged) return
+  try {
+    app.setLoginItemSettings({ openAtLogin: enabled })
+  } catch (error) {
+    console.error('[shell] 设置开机启动失败：', error)
+  }
+}
+
 function showMainWindow(win?: BrowserWindow | null): void {
   const target = win ?? mainWindow ?? BrowserWindow.getAllWindows()[0]
   if (!target) return
@@ -124,7 +165,9 @@ function handleExternalUrl(url: string): void {
 
 function notifyNewMail(input: { count?: number; from?: string; subject?: string }): void {
   if (captureHooks || !Notification.isSupported()) return
-  const copy = formatNewMailNotification(input)
+  if (!readSettingBoolean('ui.notificationsEnabled', true) || isDndActive()) return
+  const preview = readSettingBoolean('ui.notificationPreview', true)
+  const copy = formatNewMailNotification(preview ? input : { count: input.count })
   const notification = new Notification({ title: copy.title, body: copy.body })
   notification.on('click', () => showMainWindow())
   notification.show()
@@ -132,6 +175,7 @@ function notifyNewMail(input: { count?: number; from?: string; subject?: string 
 
 function notifyCalendarReminder(reminder: CalendarReminder): void {
   if (captureHooks || !Notification.isSupported()) return
+  if (isDndActive()) return
   const start = new Date(reminder.startAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
   const notification = new Notification({
     title: `日程提醒：${reminder.title}`,
@@ -257,7 +301,7 @@ function createWindow(): BrowserWindow {
   win.on('close', (event) => {
     if (isQuitting || captureHooks) return
     const action = resolveCloseAction({
-      closeToTray: DEFAULT_CLOSE_TO_TRAY,
+      closeToTray: readSettingBoolean('shell.closeToTray', DEFAULT_CLOSE_TO_TRAY),
       confirmed: trayConfirmed,
     })
     if (action === 'minimize-to-tray') {
@@ -436,6 +480,7 @@ async function setupIpc(): Promise<void> {
   const db = openDatabase(dbPath)
   localDb = db
   trayConfirmed = readSettingFlag(TRAY_CONFIRMED_SETTING_KEY)
+  applyAutoLaunch(readSettingBoolean('shell.autoLaunch', false))
   const crypto = {
     isAvailable: () => safeStorage.isEncryptionAvailable(),
     encrypt: (plain: string) => safeStorage.encryptString(plain),
@@ -448,6 +493,9 @@ async function setupIpc(): Promise<void> {
     vault: new VaultService(db, crypto),
     connectivity: createDefaultConnectivityTester(),
     attachmentStagingDir: path.join(app.getPath('userData'), 'attachment-staging'),
+    onSettingChanged: (key, value) => {
+      if (key === 'shell.autoLaunch') applyAutoLaunch(value === true)
+    },
     pickAttachmentFiles: async () => {
       const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
       const result = win

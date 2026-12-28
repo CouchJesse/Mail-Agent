@@ -164,6 +164,8 @@ export interface IpcHandlerDeps {
   // 写信附件暂存目录与原生文件选择器（桌面端注入；未注入时附件入口明确不可用）。
   attachmentStagingDir?: string
   pickAttachmentFiles?: () => Promise<string[]>
+  // 桌面端设置生效回调（例如开机启动需要立即调用 Electron 登录项 API）
+  onSettingChanged?: (key: string, value: unknown) => void
 }
 
 export interface IpcMainLike {
@@ -503,7 +505,11 @@ const searchQuerySchema = z.object({
 })
 
 const GENERAL_SETTINGS_ALLOWED_PREFIXES = ['ui.'] as const
-const GENERAL_SETTINGS_ALLOWED_EXACT_KEYS = new Set(['rules.aiThreshold'])
+const GENERAL_SETTINGS_ALLOWED_EXACT_KEYS = new Set([
+  'rules.aiThreshold',
+  'shell.autoLaunch',
+  'shell.closeToTray',
+])
 const GENERAL_SETTINGS_MAX_VALUE_BYTES = 64 * 1024
 
 function isGeneralSettingKeyAllowed(key: string): boolean {
@@ -4102,6 +4108,11 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       }
       db.prepare('INSERT INTO app_settings(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json')
         .run(parsed.data.key, serialized)
+      try {
+        deps.onSettingChanged?.(parsed.data.key, parsed.data.value)
+      } catch {
+        // 设置已持久化；桌面端即时应用失败不应回写数据库失败。
+      }
       return ok({})
     },
 

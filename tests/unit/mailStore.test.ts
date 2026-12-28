@@ -14,7 +14,7 @@ import {
 } from '../../src/renderer/lib/mailView'
 import { useMailStore } from '../../src/renderer/stores/mailStore'
 import { useUiStore } from '../../src/renderer/stores/uiStore'
-import { useSettingsStore } from '../../src/renderer/stores/settingsStore'
+import { resolveDarkTheme, useSettingsStore } from '../../src/renderer/stores/settingsStore'
 import {
   accounts as mockAccounts,
   emails as mockEmails,
@@ -300,5 +300,12 @@ describe('settingsStore', () => {
     useSettingsStore.getState().hydrate({ 'ui.density': 'comfortable', 'ui.theme': 'light' })
     expect(useSettingsStore.getState().density).toBe('comfortable')
     expect(useSettingsStore.getState().theme).toBe('light')
+  })
+
+  it('resolves light, dark and system theme preferences', () => {
+    expect(resolveDarkTheme('light', true)).toBe(false)
+    expect(resolveDarkTheme('dark', false)).toBe(true)
+    expect(resolveDarkTheme('system', true)).toBe(true)
+    expect(resolveDarkTheme('system', false)).toBe(false)
   })
 })

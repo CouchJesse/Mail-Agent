@@ -6,6 +6,7 @@ import {
   DEFAULT_CLOSE_TO_TRAY,
   TRAY_CONFIRMED_SETTING_KEY,
   formatNewMailNotification,
+  isWithinQuietHours,
   mailtoToComposeHash,
   parseMailtoUrl,
   resolveCloseAction,
@@ -110,5 +111,16 @@ describe('new mail notification copy', () => {
       body: '收到 3 封新邮件',
     })
     expect(formatNewMailNotification({ count: 1, from: '王敏' }).body).toBe('王敏')
+  })
+
+  it('detects quiet hours including ranges that cross midnight', () => {
+    const at = (hour: number, minute: number) => new Date(2026, 11, 28, hour, minute, 0, 0)
+    expect(isWithinQuietHours(at(23, 0), '22:00', '08:00')).toBe(true)
+    expect(isWithinQuietHours(at(7, 59), '22:00', '08:00')).toBe(true)
+    expect(isWithinQuietHours(at(8, 0), '22:00', '08:00')).toBe(false)
+    expect(isWithinQuietHours(at(21, 59), '22:00', '08:00')).toBe(false)
+    expect(isWithinQuietHours(at(12, 0), '08:00', '22:00')).toBe(true)
+    expect(isWithinQuietHours(at(12, 0), '22:00', '22:00')).toBe(false)
+    expect(isWithinQuietHours(at(12, 0), 'invalid', '22:00')).toBe(false)
   })
 })

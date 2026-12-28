@@ -1,9 +1,18 @@
 import { create } from 'zustand'
-import { invoke } from '../lib/ipc'
+import { hasDesktopBridge, invoke } from '../lib/ipc'
 
 export type MailDensity = 'comfortable' | 'compact'
 export type ThemePreference = 'light' | 'dark' | 'system'
 export type AiAvailability = 'unknown' | 'available' | 'not-configured' | 'unavailable'
+
+export function resolveDarkTheme(theme: ThemePreference, prefersDark: boolean): boolean {
+  return theme === 'dark' || (theme === 'system' && prefersDark)
+}
+
+function persistUiSetting(key: 'ui.theme' | 'ui.density', value: string): void {
+  if (!hasDesktopBridge()) return
+  void invoke('settings:set', { key, value }).catch(() => undefined)
+}
 
 export interface SettingsStoreState {
   density: MailDensity
@@ -23,8 +32,14 @@ export const useSettingsStore = create<SettingsStoreState>((set) => ({
   aiConfigured: false,
   aiStatus: 'unknown',
 
-  setDensity: (density) => set({ density }),
-  setTheme: (theme) => set({ theme }),
+  setDensity: (density) => {
+    set({ density })
+    persistUiSetting('ui.density', density)
+  },
+  setTheme: (theme) => {
+    set({ theme })
+    persistUiSetting('ui.theme', theme)
+  },
   setAiConfigured: (aiConfigured) => set({ aiConfigured }),
 
   refreshAiAvailability: async () => {

@@ -6,8 +6,9 @@ import { PageLoading } from '@/components/layout/PageLoading'
 import { StatusBar } from '@/components/layout/StatusBar'
 import { TopBar } from '@/components/layout/TopBar'
 import { lazyWithRetry } from '@/lib/lazyWithRetry'
+import { hasDesktopBridge, invoke } from '@/lib/ipc'
 import { useAgentStore } from '@/stores/agentStore'
-import { useSettingsStore } from '@/stores/settingsStore'
+import { resolveDarkTheme, useSettingsStore } from '@/stores/settingsStore'
 import { resolveMainModeShortcut, useUiStore } from '@/stores/uiStore'
 
 // 与 App.tsx 路由共用同一份懒加载入口，避免重复定义；导入失败时自动重试一次
@@ -29,6 +30,7 @@ export function AppShell() {
   const isAgentRoute = location.pathname === '/agent'
   const isDualRoute = isMailRoute || isAgentRoute
   const [agentMounted, setAgentMounted] = useState(isAgentRoute)
+  const theme = useSettingsStore((state) => state.theme)
 
   useEffect(() => {
     if (isAgentRoute) setAgentMounted(true)
@@ -48,6 +50,42 @@ export function AppShell() {
     void useSettingsStore.getState().refreshAiAvailability()
     void useAgentStore.getState().refreshAiAvailability()
   }, [location.pathname])
+
+  // 启动时从主进程恢复用户持久化的主题与列表密度。
+  useEffect(() => {
+    if (!hasDesktopBridge()) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const [themeResult, densityResult] = await Promise.all([
+          invoke('settings:get', { key: 'ui.theme' }),
+          invoke('settings:get', { key: 'ui.density' }),
+        ])
+        if (cancelled) return
+        const values: Record<string, unknown> = {}
+        if (themeResult.ok && themeResult.value != null) values['ui.theme'] = themeResult.value
+        if (densityResult.ok && densityResult.value != null) values['ui.density'] = densityResult.value
+        useSettingsStore.getState().hydrate(values)
+      } catch {
+        // 读取失败时保留默认主题与密度
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // 主题在应用壳层统一应用，不能只依赖设置页组件挂载。
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => {
+      document.documentElement.classList.toggle('dark', resolveDarkTheme(theme, media.matches))
+    }
+    apply()
+    if (theme !== 'system') return
+    media.addEventListener?.('change', apply)
+    return () => media.removeEventListener?.('change', apply)
+  }, [theme])
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
