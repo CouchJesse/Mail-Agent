@@ -16,7 +16,7 @@
 ## 环境要求
 
 - Windows 10 1903+ / Windows 11 x64
-- Node.js >= 22（推荐使用 `.nvmrc` 中的版本，当前为 24）
+- Node.js >= 24.16.0（推荐使用 `.nvmrc` 中固定的 24.24.0；Windows 上 24.15.0 存在会导致测试进程随机崩溃的 libuv 缺陷，且 24.24.0 已包含安全修复）
 - npm >= 10
 - 重新编译原生模块时需要 Visual Studio Build Tools（C++ 桌面开发）与 Python
 

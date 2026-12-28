@@ -35,10 +35,10 @@
     "lint": "oxlint"
   },
   "engines": {
-    "node": ">=22",
+    "node": ">=24.16.0",
     "npm": ">=10"
   },
-  "packageManager": "npm@11.12.1",
+  "packageManager": "npm@11.21.3",
   "dependencies": {
     "@azure/msal-node": "^7.2.5",
     "better-sqlite3": "^13.2.0",
