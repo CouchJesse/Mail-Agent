@@ -6,12 +6,14 @@ export interface Pop3ClientOptions {
   port: number
   security: 'ssl' | 'starttls' | 'none'
   timeoutMs?: number
+  maxMessageBytes?: number
 }
 
 export interface Pop3UidlEntry { index: number; uid: string; size?: number }
 
 const MAX_CREDENTIAL_LENGTH = 512
 const MAX_COMMAND_LINE_LENGTH = 1024
+export const DEFAULT_MAX_POP3_MESSAGE_BYTES = 50 * 1024 * 1024
 
 function assertSafeCredential(value: string, label: string): string {
   if (typeof value !== 'string' || value.length === 0) throw new Error(`POP3 ${label}不能为空`)
@@ -45,8 +47,15 @@ export class Pop3Client implements Pop3ClientLike {
   private buffer = ''
   private waiters: Waiter[] = []
   private failure: Error | undefined
+  private readonly maxMessageBytes: number
 
-  constructor(private readonly options: Pop3ClientOptions) {}
+  constructor(private readonly options: Pop3ClientOptions) {
+    const configured = options.maxMessageBytes
+    this.maxMessageBytes =
+      typeof configured === 'number' && Number.isFinite(configured) && configured > 0
+        ? Math.floor(configured)
+        : DEFAULT_MAX_POP3_MESSAGE_BYTES
+  }
 
   private attach(socket: net.Socket | tls.TLSSocket): void {
     this.socket = socket
@@ -78,24 +87,42 @@ export class Pop3Client implements Pop3ClientLike {
     return new Promise<void>((resolve, reject) => { this.waiters.push({ resolve, reject }) })
   }
 
-  private async readLine(): Promise<string> {
+  private async readLine(maxBytes?: number): Promise<string> {
     for (;;) {
       const idx = this.buffer.indexOf('\r\n')
       if (idx >= 0) {
+        if (maxBytes != null && Buffer.byteLength(this.buffer.slice(0, idx), 'utf8') > maxBytes) {
+          throw new Error('POP3 响应行长度超过安全上限')
+        }
         const line = this.buffer.slice(0, idx)
         this.buffer = this.buffer.slice(idx + 2)
         return line
+      }
+      if (maxBytes != null && Buffer.byteLength(this.buffer, 'utf8') > maxBytes) {
+        throw new Error('POP3 响应行长度超过安全上限')
       }
       await this.waitForData()
     }
   }
 
-  private async readMultiline(): Promise<string[]> {
+  private async readMultiline(maxBytes?: number): Promise<string[]> {
     const lines: string[] = []
+    let totalBytes = 0
     for (;;) {
-      const line = await this.readLine()
+      const remaining = maxBytes == null ? undefined : Math.max(0, maxBytes - totalBytes) + 2
+      const line = await this.readLine(remaining)
       if (line === '.') return lines
-      lines.push(line.startsWith('..') ? line.slice(1) : line)
+      const decoded = line.startsWith('..') ? line.slice(1) : line
+      if (maxBytes != null) {
+        totalBytes += Buffer.byteLength(decoded, 'utf8') + 2
+        if (totalBytes > maxBytes) {
+          const limitLabel = maxBytes >= 1024 * 1024
+            ? `${Math.round(maxBytes / (1024 * 1024))}MB`
+            : `${maxBytes} 字节`
+          throw new Error(`POP3 邮件体积超过安全上限（${limitLabel}）`)
+        }
+      }
+      lines.push(decoded)
     }
   }
 
@@ -167,8 +194,14 @@ export class Pop3Client implements Pop3ClientLike {
 
   async retr(index: number): Promise<Buffer> {
     await this.command(`RETR ${index}`)
-    const lines = await this.readMultiline()
-    return Buffer.from(`${lines.join('\r\n')}\r\n`, 'utf8')
+    try {
+      const lines = await this.readMultiline(this.maxMessageBytes)
+      return Buffer.from(`${lines.join('\r\n')}\r\n`, 'utf8')
+    } catch (error) {
+      // 超过上限或响应异常时立即断开，避免继续缓冲未读邮件数据。
+      this.close()
+      throw error
+    }
   }
 
   async dele(index: number): Promise<void> {

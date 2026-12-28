@@ -4,12 +4,13 @@ import { Pop3Client } from '../../src/main/adapters/pop3/Pop3Client'
 
 interface FakePop3 { port: number; commands: string[]; reset: () => void; close: () => Promise<void> }
 
-function startFakePop3Server(): Promise<FakePop3> {
+function startFakePop3Server(options: { retrPayload?: string } = {}): Promise<FakePop3> {
   return new Promise((resolve) => {
     let commands: string[] = []
     const server: Server = createServer((socket) => {
       socket.write('+OK fake POP3 ready\r\n')
       let buffer = ''
+      socket.on('error', () => undefined)
       socket.on('data', (chunk) => {
         buffer += chunk.toString('utf8')
         let idx: number
@@ -23,7 +24,9 @@ function startFakePop3Server(): Promise<FakePop3> {
           else if (cmd === 'PASS') socket.write(arg === 'bad' ? '-ERR invalid password\r\n' : '+OK\r\n')
           else if (cmd === 'STAT') socket.write('+OK 2 120\r\n')
           else if (cmd === 'UIDL') socket.write('+OK\r\n1 uid-1\r\n2 uid-2\r\n.\r\n')
-          else if (cmd === 'RETR') socket.write('+OK\r\nSubject: hi\r\n\r\nhello\r\n..dotline\r\n.\r\n')
+          else if (cmd === 'RETR') {
+            socket.write(`+OK\r\n${options.retrPayload ?? 'Subject: hi\r\n\r\nhello\r\n..dotline'}\r\n.\r\n`)
+          }
           else if (cmd === 'DELE') socket.write('+OK\r\n')
           else if (cmd === 'QUIT') { socket.write('+OK bye\r\n'); socket.end() }
           else socket.write('-ERR unknown\r\n')
@@ -80,5 +83,23 @@ describe('Pop3Client over local fake server', () => {
     await expect(client.login('u@example.com', 'x'.repeat(600))).rejects.toThrow(/长度超出限制/)
     await client.quit()
     expect(server.commands.some((line) => line.startsWith('USER ') || line.startsWith('PASS ') || line === 'DELE 1' || line === 'RETR 1')).toBe(false)
+  })
+
+  it('aborts RETR when the message exceeds the configured byte limit', async () => {
+    const bounded = await startFakePop3Server({ retrPayload: 'x'.repeat(4096) })
+    const client = new Pop3Client({
+      host: '127.0.0.1',
+      port: bounded.port,
+      security: 'none',
+      timeoutMs: 2000,
+      maxMessageBytes: 128,
+    })
+    try {
+      await client.connect()
+      await expect(client.retr(1)).rejects.toThrow(/超过安全上限/)
+      expect(bounded.commands).toContain('RETR 1')
+    } finally {
+      await bounded.close()
+    }
   })
 })

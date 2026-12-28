@@ -46,7 +46,7 @@ import { ReadingPane } from '@/components/mail/ReadingPane'
 import { isMockEnabled } from '@/lib/env'
 import { invoke, hasDesktopBridge, subscribeSyncWarnings } from '@/lib/ipc'
 import { recountMockFolders } from '@/lib/mailContextMenu'
-import { sanitizeMailHtml } from '@/lib/sanitize'
+import { prepareMailHtml } from '@/lib/sanitize'
 import { buildAskAgentRoute } from '@/lib/agentView'
 import { mapMessageDto, useMailStore } from '@/stores/mailStore'
 import { useUiStore } from '@/stores/uiStore'
@@ -921,13 +921,14 @@ export function MailPage() {
       return
     }
     const loadingId = toast.loading('正在准备打印…')
-    let html = email.bodyHtml ? sanitizeMailHtml(email.bodyHtml) : ''
+    // 打印同样遵守阅读区的远程图片阻断策略，避免打印时偷偷请求追踪像素。
+    let html = email.bodyHtml ? prepareMailHtml(email.bodyHtml, false).html : ''
     let text = email.body.join('\n\n')
     if (source === 'live' && !html && !text) {
       try {
         const res = await invoke('mail:fetchBody', { messageId: email.id })
         if (res.ok) {
-          html = res.bodyHtml ? sanitizeMailHtml(res.bodyHtml) : ''
+          html = res.bodyHtml ? prepareMailHtml(res.bodyHtml, false).html : ''
           text = res.bodyText ?? ''
         }
       } catch {
