@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type {
+  ContactAutoCollectResult,
   ContactDto,
   ContactExportFormat,
   ContactExportResult,
@@ -12,6 +13,12 @@ import type {
   ParsedContactRow,
 } from '../../../shared/p6Contracts'
 import { csvCell, parseContactsBuffer, vcardEscape, type ParsedContactData } from './vcardCsv'
+import {
+  AUTO_COLLECTED_CONTACT_GROUP_NAME,
+  CONTACT_AUTO_COLLECT_SETTING_KEY,
+  CONTACT_COLLECT_LAST_90_DAYS_SETTING_KEY,
+  CONTACT_IGNORE_NOREPLY_SETTING_KEY,
+} from '../../../shared/contactSettings'
 
 export type ContactErrorCode = 'VALIDATION_ERROR' | 'NOT_FOUND'
 
@@ -61,6 +68,16 @@ interface MailStat {
   lastContactAt: number | null
 }
 
+interface AutoCollectMessageRow {
+  id?: string
+  from_json: string
+  to_json: string
+  cc_json: string
+  received_at: number
+  sent_at: number
+  created_at: number
+}
+
 export interface ContactsServiceOptions {
   now?: () => number
 }
@@ -73,6 +90,9 @@ interface ImportContext {
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MAX_IMPORT_ROWS = 10_000
+const AUTO_COLLECT_DAYS = 90
+const AUTO_COLLECT_MESSAGE_CHUNK = 400
+const NOREPLY_LOCAL_PART = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply)$/i
 
 function parseJson<T>(raw: string, fallback: T): T {
   try {
@@ -88,6 +108,15 @@ function pad2(value: number): string {
 
 function isValidEmail(value: string): boolean {
   return EMAIL_PATTERN.test(value)
+}
+
+function autoContactName(raw: unknown, email: string): string {
+  const candidate =
+    typeof raw === 'string'
+      ? raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+      : ''
+  const fallback = email.split('@')[0]?.trim() || email
+  return (candidate || fallback).slice(0, 50)
 }
 
 export function normalizeEmails(raw: string[] | undefined, rejectInvalid = false): string[] {
@@ -284,6 +313,169 @@ export class ContactsService {
       )
     }
     return contacts
+  }
+
+  private readBooleanSetting(key: string, fallback: boolean): boolean {
+    const row = this.db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(key) as
+      | { value_json: string }
+      | undefined
+    if (!row) return fallback
+    try {
+      const value = JSON.parse(row.value_json) as unknown
+      return typeof value === 'boolean' ? value : fallback
+    } catch {
+      return fallback
+    }
+  }
+
+  private autoCollectEnabled(): boolean {
+    return this.readBooleanSetting(CONTACT_AUTO_COLLECT_SETTING_KEY, false)
+  }
+
+  private ensureAutoCollectGroup(): string | null {
+    const existing = this.groupIdByName(AUTO_COLLECTED_CONTACT_GROUP_NAME)
+    if (existing) return existing
+    try {
+      return this.createGroup({ name: AUTO_COLLECTED_CONTACT_GROUP_NAME }).id
+    } catch {
+      return this.groupIdByName(AUTO_COLLECTED_CONTACT_GROUP_NAME)
+    }
+  }
+
+  private collectAddresses(rows: AutoCollectMessageRow[], ignoreNoreply: boolean): ContactAutoCollectResult {
+    const ownEmails = new Set<string>()
+    const accountRows = this.db.prepare('SELECT email, username FROM accounts').all() as Array<{
+      email: string | null
+      username: string | null
+    }>
+    for (const account of accountRows) {
+      for (const value of [account.email, account.username]) {
+        const email = typeof value === 'string' ? value.trim().toLowerCase() : ''
+        if (email) ownEmails.add(email)
+      }
+    }
+
+    const knownEmails = new Set<string>()
+    for (const row of this.db.prepare('SELECT emails_json FROM contacts').all() as Array<{ emails_json: string }>) {
+      for (const email of parseJson<string[]>(row.emails_json, [])) {
+        if (typeof email === 'string' && email.trim()) knownEmails.add(email.trim().toLowerCase())
+      }
+    }
+
+    const additions: Array<{ email: string; name: string }> = []
+    const skipped = new Set<string>()
+    const processed = new Set<string>()
+    for (const row of rows) {
+      for (const raw of [row.from_json, row.to_json, row.cc_json]) {
+        for (const item of parseJson<unknown[]>(raw, [])) {
+          if (!item || typeof item !== 'object') continue
+          const record = item as Record<string, unknown>
+          const email = typeof record.email === 'string' ? record.email.trim().toLowerCase() : ''
+          if (!email || processed.has(email)) continue
+          processed.add(email)
+          const localPart = email.split('@')[0] ?? ''
+          const excluded =
+            !isValidEmail(email) ||
+            ownEmails.has(email) ||
+            knownEmails.has(email) ||
+            (ignoreNoreply && NOREPLY_LOCAL_PART.test(localPart))
+          if (excluded) {
+            skipped.add(email)
+            continue
+          }
+          additions.push({ email, name: autoContactName(record.name, email) })
+          knownEmails.add(email)
+        }
+      }
+    }
+
+    if (additions.length > 0) {
+      const now = this.now()
+      const groupId = this.ensureAutoCollectGroup()
+      this.db.transaction(() => {
+        const insertContact = this.db.prepare(
+          `INSERT INTO contacts(id, name, nickname, company, title, emails_json, phones_json, note, source, created_at, updated_at)
+           VALUES (?, ?, '', '', '', ?, '[]', '', 'mail', ?, ?)`,
+        )
+        const insertMember = this.db.prepare(
+          'INSERT OR IGNORE INTO contact_group_members(contact_id, group_id, created_at) VALUES (?, ?, ?)',
+        )
+        for (const addition of additions) {
+          const id = `ct_${randomUUID()}`
+          insertContact.run(id, addition.name, JSON.stringify([addition.email]), now, now)
+          if (groupId) insertMember.run(id, groupId, now)
+        }
+      })()
+    }
+
+    return { scanned: rows.length, added: additions.length, skipped: skipped.size }
+  }
+
+  collectFromMail(): ContactAutoCollectResult {
+    if (!this.autoCollectEnabled()) return { scanned: 0, added: 0, skipped: 0 }
+    const ignoreNoreply = this.readBooleanSetting(CONTACT_IGNORE_NOREPLY_SETTING_KEY, true)
+    const recentOnly = this.readBooleanSetting(CONTACT_COLLECT_LAST_90_DAYS_SETTING_KEY, false)
+    const since = this.now() - AUTO_COLLECT_DAYS * 86_400_000
+    const fields = 'id, from_json, to_json, cc_json, received_at, sent_at, created_at'
+    const rows = recentOnly
+      ? (this.db
+          .prepare(
+            `SELECT ${fields} FROM messages
+              WHERE received_at >= ? OR sent_at >= ? OR (received_at = 0 AND sent_at = 0 AND created_at >= ?)`,
+          )
+          .all(since, since, since) as AutoCollectMessageRow[])
+      : (this.db.prepare(`SELECT ${fields} FROM messages`).all() as AutoCollectMessageRow[])
+    return this.collectAddresses(rows, ignoreNoreply)
+  }
+
+  autoCollectFromMessageIds(messageIds: string[]): ContactAutoCollectResult {
+    if (!this.autoCollectEnabled() || messageIds.length === 0) {
+      return { scanned: 0, added: 0, skipped: 0 }
+    }
+    const uniqueIds = [...new Set(messageIds)]
+    const ignoreNoreply = this.readBooleanSetting(CONTACT_IGNORE_NOREPLY_SETTING_KEY, true)
+    const recentOnly = this.readBooleanSetting(CONTACT_COLLECT_LAST_90_DAYS_SETTING_KEY, false)
+    const since = this.now() - AUTO_COLLECT_DAYS * 86_400_000
+    const rows: AutoCollectMessageRow[] = []
+    for (let index = 0; index < uniqueIds.length; index += AUTO_COLLECT_MESSAGE_CHUNK) {
+      const chunk = uniqueIds.slice(index, index + AUTO_COLLECT_MESSAGE_CHUNK)
+      const placeholders = chunk.map(() => '?').join(',')
+      rows.push(
+        ...(this.db
+          .prepare(
+            `SELECT id, from_json, to_json, cc_json, received_at, sent_at, created_at
+               FROM messages WHERE id IN (${placeholders})`,
+          )
+          .all(...chunk) as AutoCollectMessageRow[]),
+      )
+    }
+    const eligible = recentOnly
+      ? rows.filter((row) => {
+          const messageTime = Math.max(row.received_at, row.sent_at) || row.created_at
+          return messageTime >= since
+        })
+      : rows
+    return this.collectAddresses(eligible, ignoreNoreply)
+  }
+
+  autoCollectFromAddresses(addresses: Array<{ name?: string; email: string }>): ContactAutoCollectResult {
+    if (!this.autoCollectEnabled() || addresses.length === 0) {
+      return { scanned: 0, added: 0, skipped: 0 }
+    }
+    const ignoreNoreply = this.readBooleanSetting(CONTACT_IGNORE_NOREPLY_SETTING_KEY, true)
+    return this.collectAddresses(
+      [
+        {
+          from_json: JSON.stringify(addresses),
+          to_json: '[]',
+          cc_json: '[]',
+          received_at: 0,
+          sent_at: 0,
+          created_at: 0,
+        },
+      ],
+      ignoreNoreply,
+    )
   }
 
   private requireRow(contactId: string): ContactRow {

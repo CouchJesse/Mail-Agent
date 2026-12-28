@@ -625,6 +625,7 @@ export interface IpcResponseMap {
   'contacts:importPreview': IpcResult<import('./p6Contracts').ContactImportPreview>
   'contacts:import': IpcResult<{ result: import('./p6Contracts').ContactImportResult }>
   'contacts:export': IpcResult<{ export: import('./p6Contracts').ContactExportResult }>
+  'contacts:collect': IpcResult<{ result: import('./p6Contracts').ContactAutoCollectResult }>
   'calendar:list': IpcResult<{ calendars: import('./p6Contracts').CalendarDto[] }>
   'calendar:save': IpcResult<{ calendar: import('./p6Contracts').CalendarDto; calendars: import('./p6Contracts').CalendarDto[] }>
   'calendar:delete': IpcResult<{ deleted: boolean; calendars: import('./p6Contracts').CalendarDto[] }>

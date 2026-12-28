@@ -24,7 +24,7 @@ export const IPC_CHANNELS = [
   'rules:list', 'rules:save', 'rules:delete', 'rules:reorder', 'rules:previewRun', 'rules:runExisting', 'rules:runCancel',
   'rules:hits', 'rules:clearHits', 'rules:clearSamples',
   'contacts:list', 'contacts:save', 'contacts:delete', 'contacts:groups:save', 'contacts:groups:delete',
-  'contacts:importPreview', 'contacts:import', 'contacts:export',
+  'contacts:importPreview', 'contacts:import', 'contacts:export', 'contacts:collect',
   'calendar:list', 'calendar:save', 'calendar:delete', 'calendar:ranges', 'calendar:events:save', 'calendar:events:delete',
   'calendar:icsPreview', 'calendar:icsApply', 'calendar:reminders',
   'todos:list', 'todos:create', 'todos:update', 'todos:delete',

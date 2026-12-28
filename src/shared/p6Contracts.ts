@@ -268,6 +268,12 @@ export interface ContactsListResult {
   ungroupedCount: number
 }
 
+export interface ContactAutoCollectResult {
+  scanned: number
+  added: number
+  skipped: number
+}
+
 export interface CalendarDto {
   id: string
   name: string

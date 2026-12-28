@@ -6,6 +6,7 @@ import { createIpcHandlers } from '../../src/main/ipc/registerHandlers'
 import { MailWriteService } from '../../src/main/services/data-access/MailWriteService'
 import { VaultService } from '../../src/main/security/vault'
 import type { SmtpTransportLike } from '../../src/main/adapters/smtp/SmtpSender'
+import { CONTACT_AUTO_COLLECT_SETTING_KEY } from '../../src/shared/contactSettings'
 
 const now = new Date(2026, 11, 28, 16, 0, 0, 0).getTime()
 const SIGNATURE = '李强\n销售经理 <sales@example.com>'
@@ -168,5 +169,31 @@ describe('签名在草稿与发信链路中的真实应用', () => {
     expect(saved.draft.bodyText).toBe('第一段\n\n第二段')
     const listed = await handlers['drafts:list']({})
     expect(listed.ok && listed.drafts[0].bodyHtml).toBeFalsy()
+  })
+
+  it('开启自动收集后把发件收件人加入陌生联系人', async () => {
+    db.prepare('INSERT INTO app_settings(key, value_json) VALUES (?, ?)').run(
+      CONTACT_AUTO_COLLECT_SETTING_KEY,
+      'true',
+    )
+    const res = await handlers['send:queue']({
+      accountId: 'a1',
+      draft: {
+        subject: '自动收集收件人',
+        bodyText: '正文',
+        bodyHtml: '<p>正文</p>',
+        to: ['new-recipient@example.com'],
+        cc: ['copy@example.com'],
+        bcc: [],
+      },
+    })
+    expect(res).toMatchObject({ ok: true, state: 'sent' })
+    const listed = await handlers['contacts:list']({})
+    expect(listed.ok).toBe(true)
+    if (!listed.ok) return
+    const emails = listed.contacts.flatMap((contact) => contact.emails)
+    expect(emails).toContain('new-recipient@example.com')
+    expect(emails).toContain('copy@example.com')
+    expect(listed.groups.some((group) => group.name === '陌生联系人')).toBe(true)
   })
 })

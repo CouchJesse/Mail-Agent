@@ -800,6 +800,7 @@ const contactSaveSchema = z.object({
   }),
 })
 const contactIdSchema = z.object({ id: z.string().min(1).max(200) })
+const contactCollectSchema = z.object({})
 const contactListSchema = z.object({
   groupId: z.string().max(200).nullable().optional(),
   query: z.string().max(200).optional(),
@@ -1355,6 +1356,15 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   // RuleService 以 rule_hits 做消息级幂等；LabelService 以 message_ai_meta / ai_jobs 去重。
   const processNewMessages = (accountId: string, messageIds: string[]): void => {
     if (messageIds.length === 0) return
+    try {
+      contactsService.autoCollectFromMessageIds(messageIds)
+    } catch (error) {
+      logSync({
+        scope: 'sync',
+        accountId,
+        message: `自动收集联系人失败：${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
     const labelCandidateIds: string[] = []
     let queuedPendingOps = false
     for (const messageId of messageIds) {
@@ -3259,6 +3269,21 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       if (row.state === 'queued') {
         row = await processOutboxRow(id)
       }
+      if (row.state === 'sent' || row.state === 'scheduled') {
+        try {
+          contactsService.autoCollectFromAddresses(
+            [
+              ...new Set([
+                ...input.draft.to,
+                ...input.draft.cc,
+                ...(input.draft.bcc ?? []),
+              ]),
+            ].map((email) => ({ email })),
+          )
+        } catch {
+          // 联系人自动收集失败不能影响邮件投递结果。
+        }
+      }
       // 发送成功或转为定时发送后终结来源草稿，避免本地/服务器草稿箱残留同封邮件被再次发送。
       let remoteDraftCleanupFailed = false
       let remoteDraftCleanupError: string | undefined
@@ -4146,6 +4171,16 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       if (!parsed.ok) return parsed.failure
       try {
         return ok({ export: contactsService.exportContacts(parsed.data) })
+      } catch (error) {
+        return contactFailure(error)
+      }
+    },
+
+    'contacts:collect': async (payload) => {
+      const parsed = parsePayload(contactCollectSchema, payload ?? {})
+      if (!parsed.ok) return parsed.failure
+      try {
+        return ok({ result: contactsService.collectFromMail() })
       } catch (error) {
         return contactFailure(error)
       }

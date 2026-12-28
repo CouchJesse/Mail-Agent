@@ -96,6 +96,11 @@ import {
   type MailSignature,
   type MailTemplate,
 } from '../../shared/composeLibrary'
+import {
+  CONTACT_AUTO_COLLECT_SETTING_KEY,
+  CONTACT_COLLECT_LAST_90_DAYS_SETTING_KEY,
+  CONTACT_IGNORE_NOREPLY_SETTING_KEY,
+} from '../../shared/contactSettings'
 
 const navGroups = [
   {
@@ -271,6 +276,8 @@ export function SettingsPage() {
   // 通讯录与日历
   const [autoCollect, setAutoCollect] = useState(false)
   const [collect90, setCollect90] = useState(false)
+  const [ignoreNoreply, setIgnoreNoreply] = useState(true)
+  const [contactScanning, setContactScanning] = useState(false)
 
   // 隐私
   const [redaction, setRedaction] = useState(true)
@@ -288,7 +295,7 @@ export function SettingsPage() {
     let cancelled = false
     void (async () => {
       try {
-        const [auto, close, notifications, previewResult, dndResult, start, end] = await Promise.all([
+        const [auto, close, notifications, previewResult, dndResult, start, end, contactsAuto, contacts90, contactsIgnoreNoreply] = await Promise.all([
           invoke('settings:get', { key: 'shell.autoLaunch' }),
           invoke('settings:get', { key: 'shell.closeToTray' }),
           invoke('settings:get', { key: 'ui.notificationsEnabled' }),
@@ -296,6 +303,9 @@ export function SettingsPage() {
           invoke('settings:get', { key: 'ui.dndEnabled' }),
           invoke('settings:get', { key: 'ui.dndStart' }),
           invoke('settings:get', { key: 'ui.dndEnd' }),
+          invoke('settings:get', { key: CONTACT_AUTO_COLLECT_SETTING_KEY }),
+          invoke('settings:get', { key: CONTACT_COLLECT_LAST_90_DAYS_SETTING_KEY }),
+          invoke('settings:get', { key: CONTACT_IGNORE_NOREPLY_SETTING_KEY }),
         ])
         if (cancelled) return
         if (auto.ok && typeof auto.value === 'boolean') setAutoLaunch(auto.value)
@@ -305,6 +315,11 @@ export function SettingsPage() {
         if (dndResult.ok && typeof dndResult.value === 'boolean') setDnd(dndResult.value)
         if (start.ok && typeof start.value === 'string') setDndStart(start.value)
         if (end.ok && typeof end.value === 'string') setDndEnd(end.value)
+        if (contactsAuto.ok && typeof contactsAuto.value === 'boolean') setAutoCollect(contactsAuto.value)
+        if (contacts90.ok && typeof contacts90.value === 'boolean') setCollect90(contacts90.value)
+        if (contactsIgnoreNoreply.ok && typeof contactsIgnoreNoreply.value === 'boolean') {
+          setIgnoreNoreply(contactsIgnoreNoreply.value)
+        }
       } catch {
         // 保留默认值
       }
@@ -459,6 +474,47 @@ export function SettingsPage() {
     setComposeDefaultBodyMode(next)
     if (await persistComposePreferences({ defaultBodyMode: next })) return
     setComposeDefaultBodyMode(previous)
+  }
+
+  async function scanContactsFromMail(): Promise<void> {
+    if (isMockEnabled) return
+    setContactScanning(true)
+    try {
+      const res = await invoke('contacts:collect', {})
+      if (!res.ok) {
+        toast.error(res.message ?? '扫描邮件联系人失败')
+        return
+      }
+      const { scanned, added, skipped } = res.result
+      toast.success(
+        `已扫描 ${scanned} 封邮件，新增 ${added} 位联系人${skipped > 0 ? `，跳过 ${skipped} 个已存在或排除的地址` : ''}`,
+      )
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '扫描邮件联系人失败')
+    } finally {
+      setContactScanning(false)
+    }
+  }
+
+  async function restoreDefaultUiAndNotificationSettings(): Promise<void> {
+    const defaults: Array<[string, unknown]> = [
+      ['ui.theme', 'light'],
+      ['ui.density', 'comfortable'],
+      ['ui.notificationsEnabled', true],
+      ['ui.notificationPreview', true],
+      ['ui.dndEnabled', false],
+      ['ui.dndStart', '22:00'],
+      ['ui.dndEnd', '08:00'],
+    ]
+    const results = await Promise.all(defaults.map(([key, value]) => saveSetting(key, value)))
+    if (!results.every(Boolean)) return
+    useSettingsStore.setState({ theme: 'light', density: 'comfortable' })
+    setNotify(true)
+    setPreview(true)
+    setDnd(false)
+    setDndStart('22:00')
+    setDndEnd('08:00')
+    toast.success('已恢复默认界面与通知设置；账号、邮件与 AI 配置保留')
   }
 
   useEffect(() => {
@@ -1430,28 +1486,67 @@ export function SettingsPage() {
                   <Card className="gap-1">
                     <CardHeader>
                       <CardTitle className="text-sm">联系人</CardTitle>
+                      <CardAction>
+                        <Button
+                          size="sm"
+                          disabled={!autoCollect || contactScanning || isMockEnabled}
+                          title={
+                            isMockEnabled
+                              ? '演示模式不扫描真实邮件'
+                              : autoCollect
+                                ? '按当前“最近 90 天”设置扫描邮件并收集陌生联系人'
+                                : '请先开启自动收集'
+                          }
+                          onClick={() => void scanContactsFromMail()}
+                        >
+                          {contactScanning ? '扫描中…' : '扫描历史邮件'}
+                        </Button>
+                      </CardAction>
                     </CardHeader>
                     <CardContent className="divide-y">
                       <SettingRow
                         title="自动收集陌生联系人"
-                        description="仅保存在本机；发件人或收件人不在通讯录时，将邮箱与显示名加入「陌生联系人」分组"
+                        description="仅保存在本机；新收到或新发送邮件中的陌生地址会加入「陌生联系人」分组，历史邮件可手动扫描"
                       >
                         <Switch
                           checked={autoCollect}
-                          disabled={!isMockEnabled}
-                          title={isMockEnabled ? undefined : '自动收集联系人尚未接入'}
-                          onCheckedChange={setAutoCollect}
+                          onCheckedChange={(next) =>
+                            void updateBooleanSetting(
+                              CONTACT_AUTO_COLLECT_SETTING_KEY,
+                              next === true,
+                              setAutoCollect,
+                            )
+                          }
                         />
                       </SettingRow>
-                      <SettingRow title="仅收集最近 90 天有往来的地址" description="更早的地址不自动收集">
+                      <SettingRow
+                        title="仅收集最近 90 天有往来的地址"
+                        description="自动收集与历史扫描都只处理最近 90 天有往来的地址；关闭后处理全部邮件"
+                      >
                         <Switch
                           checked={collect90}
-                          onCheckedChange={setCollect90}
-                          disabled={!isMockEnabled || !autoCollect}
+                          onCheckedChange={(next) =>
+                            void updateBooleanSetting(
+                              CONTACT_COLLECT_LAST_90_DAYS_SETTING_KEY,
+                              next === true,
+                              setCollect90,
+                            )
+                          }
+                          disabled={!autoCollect}
                         />
                       </SettingRow>
                       <SettingRow title="不自动收集 noreply / no-reply 地址" description="系统通知类地址自动排除">
-                        <Switch defaultChecked disabled={!autoCollect} />
+                        <Switch
+                          checked={ignoreNoreply}
+                          onCheckedChange={(next) =>
+                            void updateBooleanSetting(
+                              CONTACT_IGNORE_NOREPLY_SETTING_KEY,
+                              next === true,
+                              setIgnoreNoreply,
+                            )
+                          }
+                          disabled={!autoCollect}
+                        />
                       </SettingRow>
                     </CardContent>
                   </Card>
@@ -1463,7 +1558,7 @@ export function SettingsPage() {
                         日历与 CardDAV
                       </CardTitle>
                       <CardDescription className="text-xs">
-                        CalDAV / CardDAV 集合在账号页配置；此处设置冲突策略与默认提醒。
+                        CalDAV / CardDAV 同步、冲突策略、默认日历与提醒时间尚未接入；以下选项已禁用，不会显示保存成功。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-4">
@@ -1471,7 +1566,7 @@ export function SettingsPage() {
                         <div className="grid gap-3 sm:grid-cols-2">
                           <Field>
                             <FieldLabel>双向同步冲突策略</FieldLabel>
-                            <Select defaultValue="keep-both">
+                            <Select defaultValue="keep-both" disabled>
                               <SelectTrigger className="w-full">
                                 <SelectValue />
                               </SelectTrigger>
@@ -1487,7 +1582,7 @@ export function SettingsPage() {
                           </Field>
                           <Field>
                             <FieldLabel>默认日历</FieldLabel>
-                            <Select defaultValue="mine">
+                            <Select defaultValue="mine" disabled>
                               <SelectTrigger className="w-full">
                                 <SelectValue />
                               </SelectTrigger>
@@ -1501,7 +1596,7 @@ export function SettingsPage() {
                           </Field>
                           <Field>
                             <FieldLabel>默认提醒时间</FieldLabel>
-                            <Select defaultValue="15">
+                            <Select defaultValue="15" disabled>
                               <SelectTrigger className="w-full">
                                 <SelectValue />
                               </SelectTrigger>
@@ -1521,7 +1616,7 @@ export function SettingsPage() {
                         <div className="flex flex-col gap-2 rounded-lg border p-3">
                           <p className="text-xs font-medium">会议邀请处理</p>
                           <label className="flex items-center gap-2 text-xs">
-                            <Checkbox />
+                            <Checkbox disabled />
                             收到 ICS 会议邀请时自动添加到日历（默认关闭，由用户在邮件中手动「加入日历」）
                           </label>
                           <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1534,14 +1629,6 @@ export function SettingsPage() {
                         </div>
                       </FieldGroup>
                       <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          disabled={!isMockEnabled}
-                          title={isMockEnabled ? undefined : '联系人与日历同步设置尚未接入'}
-                          onClick={() => toast.success('通讯录与日历设置已保存')}
-                        >
-                          {isMockEnabled ? '保存设置' : '保存设置（尚未接入）'}
-                        </Button>
                         <Button variant="outline" size="sm" asChild>
                           <Link to="/contacts?dialog=import">打开通讯录导入</Link>
                         </Button>
@@ -1891,9 +1978,7 @@ export function SettingsPage() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() =>
-                            toast.success('已恢复默认界面与通知设置；账号、邮件与 AI 配置保留')
-                          }
+                          onClick={() => void restoreDefaultUiAndNotificationSettings()}
                         >
                           恢复默认设置
                         </Button>
@@ -1906,7 +1991,7 @@ export function SettingsPage() {
                       <CardTitle className="text-sm">开源许可与存储位置</CardTitle>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-2 text-xs text-muted-foreground">
-                      <p>Mail Agent {desktopInfo?.version ?? '—'} 采用 MIT 许可；第三方组件许可见 THIRD_PARTY_NOTICES。</p>
+                      <p>Mail Agent {desktopInfo?.version ?? '—'} 采用 MIT 许可；第三方组件许可清单尚未生成，发布前需补齐。</p>
                       <p className="font-mono">本地数据目录：%APPDATA%\MailAgent\</p>
                       <p>邮件数据库除凭据外为明文存储，依赖 Windows 账户与磁盘保护。</p>
                       <p>同步与回写日志按天保存并自动保留 7 天；诊断包导出与手动清理尚未提供。</p>
@@ -1914,10 +1999,10 @@ export function SettingsPage() {
                         variant="outline"
                         size="sm"
                         className="w-fit"
-                        onClick={() => toast.info('已打开开源许可清单')}
+                        disabled
                       >
                         <ExternalLinkIcon data-icon="inline-start" />
-                        查看第三方许可
+                        查看第三方许可（清单待生成）
                       </Button>
                     </CardContent>
                   </Card>

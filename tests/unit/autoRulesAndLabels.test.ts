@@ -6,6 +6,7 @@ import { createIpcHandlers, type ImapSyncClientLike } from '../../src/main/ipc/r
 import { MailWriteService } from '../../src/main/services/data-access/MailWriteService'
 import { VaultService } from '../../src/main/security/vault'
 import type { RemoteEnvelope, RemoteFolder } from '../../src/main/adapters/imap/ImapAdapter'
+import { CONTACT_AUTO_COLLECT_SETTING_KEY } from '../../src/shared/contactSettings'
 
 const now = Date.now()
 const rawMail = [
@@ -142,6 +143,22 @@ describe('新邮件自动规则与自动标签接线', () => {
       | { status: string }
       | undefined
     expect(job?.status).toBe('done')
+  })
+
+  it('同步新邮件后自动收集陌生发件人', async () => {
+    const accountId = await saveAccount()
+    db.prepare('INSERT INTO app_settings(key, value_json) VALUES (?, ?)').run(
+      CONTACT_AUTO_COLLECT_SETTING_KEY,
+      'true',
+    )
+
+    const synced = await handlers['accounts:sync']({ accountId })
+    expect(synced.ok).toBe(true)
+    const contactRows = db.prepare('SELECT emails_json, source FROM contacts').all() as Array<{
+      emails_json: string
+      source: string
+    }>
+    expect(contactRows.some((row) => row.emails_json.includes('wang@example.com') && row.source === 'mail')).toBe(true)
   })
 
   it('规则 stopProcessing 且不允许 AI 时跳过自动标签', async () => {
