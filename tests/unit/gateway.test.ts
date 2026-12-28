@@ -239,6 +239,7 @@ describe('AIGateway', () => {
 
   it('AbortSignal 立即中止并分类为 cancelled，不重试', async () => {
     let markRequestReceived: () => void = () => undefined
+    let endResponse: () => void = () => undefined
     const requestReceived = new Promise<void>((resolve) => {
       markRequestReceived = resolve
     })
@@ -246,6 +247,9 @@ describe('AIGateway', () => {
       markRequestReceived()
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.flushHeaders()
+      endResponse = () => {
+        if (!res.writableEnded) res.end()
+      }
     })
     const controller = new AbortController()
     const gateway = new AIGateway({ sleep: async () => {} })
@@ -255,7 +259,9 @@ describe('AIGateway', () => {
       .catch((error: unknown) => error)
     await requestReceived
     controller.abort()
-    expect(await runPromise).toMatchObject({ category: 'cancelled' })
+    const failure = await runPromise
+    endResponse()
+    expect(failure).toMatchObject({ category: 'cancelled' })
     expect(server.requests).toHaveLength(1)
   })
 })

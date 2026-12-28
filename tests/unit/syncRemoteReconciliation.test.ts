@@ -43,6 +43,7 @@ interface AdapterState {
   archive: FolderState
   fetchFlagCalls: Array<{ folder: string; uids: number[] }>
   searchCalls: Array<{ folder: string; messageId: string }>
+  searchOverrides: Record<string, number[]>
 }
 
 function createAdapter(state: AdapterState): SyncAdapterLike {
@@ -76,6 +77,10 @@ function createAdapter(state: AdapterState): SyncAdapterLike {
     },
     searchMessageId: async (path, messageId) => {
       state.searchCalls.push({ folder: path, messageId })
+      const overrideKey = `${path}|${messageId}`
+      if (Object.prototype.hasOwnProperty.call(state.searchOverrides, overrideKey)) {
+        return state.searchOverrides[overrideKey]
+      }
       return folderState(path).envelopes.filter((item) => item.messageId === messageId).map((item) => item.uid)
     },
   }
@@ -96,6 +101,7 @@ function baseState(): AdapterState {
     archive: { folder: archive, uidValidity: 50, envelopes: [] },
     fetchFlagCalls: [],
     searchCalls: [],
+    searchOverrides: {},
   }
 }
 
@@ -195,8 +201,46 @@ describe('远端增量对账', () => {
     expect(inboxResult?.remoteMoved).toBeUndefined()
     expect(inboxResult?.remoteRemoved).toBeUndefined()
     expect(state.fetchFlagCalls).toEqual([])
-    expect(state.searchCalls).toEqual([])
-    const row = db.prepare("SELECT flags FROM messages WHERE message_id = '<m1@example.com>'").get() as { flags: string }
+    expect(state.searchCalls).toEqual([{ folder: 'INBOX', messageId: '<m1@example.com>' }])
+    const row = db.prepare("SELECT flags, uid FROM messages WHERE message_id = '<m1@example.com>'").get() as {
+      flags: string
+      uid: number | null
+    }
     expect(JSON.parse(row.flags).deleted).toBe(true)
+    expect(row.uid).toBeNull()
+  })
+
+  it('UIDVALIDITY 变化时按 Message-ID 迁移旧 UID，仅对服务器上找不到的邮件解除绑定', async () => {
+    const state = baseState()
+    await service().syncAccount('a1', createAdapter(state))
+    state.inbox.uidValidity = 200
+    state.inbox.envelopes = [
+      envelope(10, '报价单', '<m1@example.com>'),
+      envelope(11, '新邮件', '<new@example.com>'),
+    ]
+    // m2 不在最近窗口里，但在服务器同一目录中仍存在；m3/m4 已不存在。
+    state.searchOverrides = { 'INBOX|<m2@example.com>': [9] }
+    state.fetchFlagCalls = []
+    state.searchCalls = []
+
+    const results = await service().syncAccount('a1', createAdapter(state))
+
+    expect(results.find((item) => item.path === 'INBOX')).toMatchObject({ resynced: true, deleted: 2 })
+    expect(state.fetchFlagCalls).toEqual([])
+    expect(state.searchCalls.map((call) => call.messageId).sort()).toEqual([
+      '<m2@example.com>',
+      '<m3@example.com>',
+      '<m4@example.com>',
+    ])
+    expect(message('<m1@example.com>')?.uid).toBe(10)
+    expect(message('<m2@example.com>')?.uid).toBe(9)
+    expect(message('<new@example.com>')?.uid).toBe(11)
+    expect((db.prepare("SELECT COUNT(*) AS c FROM messages WHERE message_id = '<m1@example.com>'").get() as { c: number }).c).toBe(1)
+    for (const messageId of ['<m3@example.com>', '<m4@example.com>']) {
+      const row = message(messageId)
+      expect(row?.uid).toBeNull()
+      expect(JSON.parse(row?.flags ?? '{}').deleted).toBe(true)
+    }
+    expect((db.prepare('SELECT COUNT(*) AS c FROM messages').get() as { c: number }).c).toBe(5)
   })
 })

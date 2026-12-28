@@ -141,6 +141,26 @@ export class MailWriteService {
     })()
   }
 
+  /**
+   * UIDVALIDITY 变化后无法在当前邮箱中再次找到的旧镜像：清除失效 UID 并标记 deleted，
+   * 保留本地正文/标签供用户查看，同时避免之后用旧 UID 误认成服务器上的新邮件。
+   */
+  detachRemoteUid(messageId: string): void {
+    this.db.transaction(() => {
+      const row = this.db.prepare('SELECT flags FROM messages WHERE id = ?').get(messageId) as { flags: string } | undefined
+      if (!row) return
+      const now = Date.now()
+      const version = this.nextVersion()
+      const merged = normalizeFlags({ ...(JSON.parse(row.flags) as MessageFlagsLike), deleted: true })
+      this.db
+        .prepare('UPDATE messages SET uid = NULL, remote_id = NULL, flags = ?, data_version = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(merged), version, now, messageId)
+      this.db
+        .prepare("INSERT INTO data_change_log(entity_type, entity_id, change_type, version, created_at) VALUES ('message', ?, 'uid_detach', ?, ?)")
+        .run(messageId, version, now)
+    })()
+  }
+
   // 服务器副本已先同步（仅头信息）时，用本地发件副本补正文，避免同封邮件出现两条
   fillLocalBody(id: string, input: { bodyText?: string; bodyHtml?: string; attachmentNames?: string[] }): void {
     this.db.transaction(() => {

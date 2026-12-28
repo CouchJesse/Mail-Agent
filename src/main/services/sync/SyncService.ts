@@ -219,7 +219,13 @@ export class SyncService {
 
     if (isInitial || resynced) {
       const envelopes = await adapter.fetchRecent(folder.remote_path, this.initialLimit)
-      if (resynced) deleted = this.markUnmatchedDeleted(folderId, envelopes)
+      if (resynced) {
+        // UIDVALIDITY 变化后旧 UID 全部失效：优先按 Message-ID 把旧镜像对齐到新 UID，
+        // 只有确认服务器上已不存在的邮件才解除 UID 绑定并标记删除；不支持搜索的适配器保留旧窗口判定。
+        deleted = adapter.searchMessageId
+          ? await this.remapFolderAfterUidValidityChange(folderId, folder.remote_path, adapter, envelopes)
+          : this.markUnmatchedDeleted(folderId, envelopes)
+      }
       this.writeEnvelopes(accountId, folderId, remote.uidValidity, envelopes)
       added = envelopes.length
       maxUid = envelopes.reduce((max, e) => Math.max(max, e.uid), 0)
@@ -575,6 +581,41 @@ export class SyncService {
         drop.run(row.local_id)
       }
     })()
+  }
+
+  private async remapFolderAfterUidValidityChange(
+    folderId: string,
+    folderPath: string,
+    adapter: SyncAdapterLike,
+    recentEnvelopes: RemoteEnvelope[],
+  ): Promise<number> {
+    const recentByMessageId = new Map<string, RemoteEnvelope>()
+    for (const envelope of recentEnvelopes) {
+      if (envelope.messageId) recentByMessageId.set(envelope.messageId, envelope)
+    }
+    const rows = this.db
+      .prepare('SELECT id, uid, message_id FROM messages WHERE folder_id = ? AND uid IS NOT NULL')
+      .all(folderId) as Array<{ id: string; uid: number; message_id: string | null }>
+    let deleted = 0
+    for (const row of rows) {
+      if (row.message_id) {
+        const direct = recentByMessageId.get(row.message_id)
+        if (direct) {
+          this.write.attachRemoteUid(row.id, { uid: direct.uid, messageId: row.message_id })
+          continue
+        }
+        if (adapter.searchMessageId) {
+          const uids = await adapter.searchMessageId(folderPath, row.message_id)
+          if (uids && uids.length > 0) {
+            this.write.attachRemoteUid(row.id, { uid: Math.max(...uids), messageId: row.message_id })
+            continue
+          }
+        }
+      }
+      this.write.detachRemoteUid(row.id)
+      deleted += 1
+    }
+    return deleted
   }
 
   private markUnmatchedDeleted(folderId: string, envelopes: RemoteEnvelope[]): number {
