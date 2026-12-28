@@ -32,14 +32,32 @@ describe('签名与模板设置规范化', () => {
   })
 
   it('写信偏好校验默认账号与引用原文开关', () => {
-    expect(normalizeComposePreferences({ defaultAccountId: '  account-1  ', quoteOriginal: false })).toEqual({
+    expect(
+      normalizeComposePreferences({
+        defaultAccountId: '  account-1  ',
+        quoteOriginal: false,
+        afterSend: 'stay',
+        attachmentLimitMb: 12.4,
+      }),
+    ).toEqual({
       defaultAccountId: 'account-1',
       quoteOriginal: false,
+      afterSend: 'stay',
+      attachmentLimitMb: 12,
     })
     expect(normalizeComposePreferences({ defaultAccountId: 42, quoteOriginal: 'false' })).toEqual({
       defaultAccountId: '',
       quoteOriginal: true,
+      afterSend: 'list',
+      attachmentLimitMb: 25,
     })
-    expect(normalizeComposePreferences(null)).toEqual({ defaultAccountId: '', quoteOriginal: true })
+    expect(normalizeComposePreferences(null)).toEqual({
+      defaultAccountId: '',
+      quoteOriginal: true,
+      afterSend: 'list',
+      attachmentLimitMb: 25,
+    })
+    expect(normalizeComposePreferences({ attachmentLimitMb: 999 })).toMatchObject({ attachmentLimitMb: 25 })
+    expect(normalizeComposePreferences({ attachmentLimitMb: -3 })).toMatchObject({ attachmentLimitMb: 1 })
   })
 })

@@ -13,17 +13,21 @@ export interface AttachmentValidation {
   error?: string
 }
 
-export function validateAttachments(items: AttachmentLike[]): AttachmentValidation {
+export function validateAttachments(
+  items: AttachmentLike[],
+  maxBytes: number = MAX_ATTACHMENT_TOTAL_BYTES,
+): AttachmentValidation {
   const totalBytes = items.reduce(
     (total, item) =>
       total + (typeof item.sizeBytes === 'number' && item.sizeBytes > 0 ? item.sizeBytes : 0),
     0
   )
-  if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+  if (totalBytes > maxBytes) {
+    const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)))
     return {
       ok: false,
       totalBytes,
-      error: '附件总大小超过 25MB 上限，请移除部分附件或改用云盘链接',
+      error: `附件总大小超过 ${maxMb}MB 上限，请移除部分附件或改用云盘链接`,
     }
   }
   return { ok: true, totalBytes }
@@ -58,6 +62,7 @@ export interface CanSendInput {
   sendAt?: string | null
   now?: number
   sending?: boolean
+  maxAttachmentBytes?: number
 }
 
 export interface CanSendResult {
@@ -73,7 +78,7 @@ export function canSendCompose(input: CanSendInput): CanSendResult {
   } else if (emails.some((email) => !isValidEmail(email))) {
     reasons.push('收件人邮箱格式不正确')
   }
-  const attachments = validateAttachments(input.attachments ?? [])
+  const attachments = validateAttachments(input.attachments ?? [], input.maxAttachmentBytes)
   if (!attachments.ok && attachments.error) reasons.push(attachments.error)
   if (input.scheduled) {
     const schedule = validateSendAt(input.sendAt, input.now)

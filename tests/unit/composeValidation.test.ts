@@ -34,6 +34,20 @@ describe('compose attachment limits', () => {
     expect(added.ok).toBe(false)
     expect(MAX_ATTACHMENT_TOTAL_BYTES).toBe(25 * MB)
   })
+
+  it('supports a user-configured lower attachment limit', () => {
+    expect(validateAttachments([{ name: 'a.pdf', sizeBytes: 4 * MB }], 5 * MB).ok).toBe(true)
+    const over = validateAttachments([{ name: 'a.pdf', sizeBytes: 6 * MB }], 5 * MB)
+    expect(over.ok).toBe(false)
+    expect(over.error).toContain('5MB')
+    const blocked = canSendCompose({
+      to: ['wang@client.cn'],
+      attachments: [{ sizeBytes: 6 * MB }],
+      maxAttachmentBytes: 5 * MB,
+    })
+    expect(blocked.canSend).toBe(false)
+    expect(blocked.reasons.join()).toContain('5MB')
+  })
 })
 
 describe('compose recipient and schedule validation', () => {

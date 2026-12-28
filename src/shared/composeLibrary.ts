@@ -22,11 +22,15 @@ export interface MailTemplate {
 export interface ComposePreferences {
   defaultAccountId: string
   quoteOriginal: boolean
+  afterSend: 'list' | 'stay'
+  attachmentLimitMb: number
 }
 
 export const DEFAULT_COMPOSE_PREFERENCES: ComposePreferences = {
   defaultAccountId: '',
   quoteOriginal: true,
+  afterSend: 'list',
+  attachmentLimitMb: 25,
 }
 
 const MAX_LIBRARY_ITEMS = 100
@@ -85,5 +89,10 @@ export function normalizeComposePreferences(value: unknown): ComposePreferences 
     quoteOriginal: typeof record.quoteOriginal === 'boolean'
       ? record.quoteOriginal
       : DEFAULT_COMPOSE_PREFERENCES.quoteOriginal,
+    afterSend: record.afterSend === 'stay' ? 'stay' : 'list',
+    attachmentLimitMb:
+      typeof record.attachmentLimitMb === 'number' && Number.isFinite(record.attachmentLimitMb)
+        ? Math.min(25, Math.max(1, Math.round(record.attachmentLimitMb)))
+        : DEFAULT_COMPOSE_PREFERENCES.attachmentLimitMb,
   }
 }

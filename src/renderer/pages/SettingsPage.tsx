@@ -259,6 +259,8 @@ export function SettingsPage() {
   )
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState('')
   const [composeQuoteOriginal, setComposeQuoteOriginal] = useState(true)
+  const [composeAfterSend, setComposeAfterSend] = useState<'list' | 'stay'>('list')
+  const [composeAttachmentLimitMb, setComposeAttachmentLimitMb] = useState(25)
   const [signatureOpen, setSignatureOpen] = useState(false)
   const [signatureEditingId, setSignatureEditingId] = useState<string | null>(null)
   const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '全部账号', scene: '新邮件 / 回复', content: '' })
@@ -372,6 +374,8 @@ export function SettingsPage() {
           const preferences = normalizeComposePreferences(preferencesResult.value)
           setComposeDefaultAccountId(preferences.defaultAccountId)
           setComposeQuoteOriginal(preferences.quoteOriginal)
+          setComposeAfterSend(preferences.afterSend)
+          setComposeAttachmentLimitMb(preferences.attachmentLimitMb)
         }
       } catch {
         // 读取失败时使用当前空库/演示数据
@@ -400,32 +404,49 @@ export function SettingsPage() {
     return false
   }
 
+  async function persistComposePreferences(patch: {
+    defaultAccountId?: string
+    quoteOriginal?: boolean
+    afterSend?: 'list' | 'stay'
+    attachmentLimitMb?: number
+  }): Promise<boolean> {
+    return saveSetting(COMPOSE_PREFERENCES_SETTING_KEY, {
+      defaultAccountId: composeDefaultAccountId,
+      quoteOriginal: composeQuoteOriginal,
+      afterSend: composeAfterSend,
+      attachmentLimitMb: composeAttachmentLimitMb,
+      ...patch,
+    })
+  }
+
   async function updateComposeDefaultAccount(value: string): Promise<void> {
     const previous = composeDefaultAccountId
     setComposeDefaultAccountId(value)
-    if (
-      await saveSetting(COMPOSE_PREFERENCES_SETTING_KEY, {
-        defaultAccountId: value,
-        quoteOriginal: composeQuoteOriginal,
-      })
-    ) {
-      return
-    }
+    if (await persistComposePreferences({ defaultAccountId: value })) return
     setComposeDefaultAccountId(previous)
   }
 
   async function updateComposeQuoteOriginal(value: boolean): Promise<void> {
     const previous = composeQuoteOriginal
     setComposeQuoteOriginal(value)
-    if (
-      await saveSetting(COMPOSE_PREFERENCES_SETTING_KEY, {
-        defaultAccountId: composeDefaultAccountId,
-        quoteOriginal: value,
-      })
-    ) {
-      return
-    }
+    if (await persistComposePreferences({ quoteOriginal: value })) return
     setComposeQuoteOriginal(previous)
+  }
+
+  async function updateComposeAfterSend(value: string): Promise<void> {
+    const previous = composeAfterSend
+    const next: 'list' | 'stay' = value === 'stay' ? 'stay' : 'list'
+    setComposeAfterSend(next)
+    if (await persistComposePreferences({ afterSend: next })) return
+    setComposeAfterSend(previous)
+  }
+
+  async function updateComposeAttachmentLimit(value: number): Promise<void> {
+    const previous = composeAttachmentLimitMb
+    const normalized = Math.min(25, Math.max(1, Math.round(value)))
+    setComposeAttachmentLimitMb(normalized)
+    if (await persistComposePreferences({ attachmentLimitMb: normalized })) return
+    setComposeAttachmentLimitMb(previous)
   }
 
   useEffect(() => {
@@ -1217,8 +1238,11 @@ export function SettingsPage() {
                           }
                         />
                       </SettingRow>
-                      <SettingRow title="发送成功后" description="当前版本固定返回邮件列表；留在写信页尚未接入">
-                        <Select defaultValue="list" disabled>
+                      <SettingRow title="发送成功后" description="发送或保存定时邮件后的页面行为">
+                        <Select
+                          value={composeAfterSend}
+                          onValueChange={(value) => void updateComposeAfterSend(value)}
+                        >
                           <SelectTrigger size="sm" className="w-32">
                             <SelectValue />
                           </SelectTrigger>
@@ -1230,8 +1254,21 @@ export function SettingsPage() {
                           </SelectContent>
                         </Select>
                       </SettingRow>
-                      <SettingRow title="附件单封上限" description="当前固定 25MB 并阻止超限发送；自定义上限尚未接入">
-                        <Input value="25" readOnly disabled className="h-7 w-20 text-xs" />
+                      <SettingRow title="附件单封上限" description="超过上限阻止发送；范围 1–25MB，服务端最终上限仍为 25MB">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={25}
+                          value={composeAttachmentLimitMb}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value) && value >= 1 && value <= 25) {
+                              setComposeAttachmentLimitMb(value)
+                            }
+                          }}
+                          onBlur={() => void updateComposeAttachmentLimit(composeAttachmentLimitMb)}
+                          className="h-7 w-20 text-xs"
+                        />
                         <span className="text-xs text-muted-foreground">MB</span>
                       </SettingRow>
                     </CardContent>

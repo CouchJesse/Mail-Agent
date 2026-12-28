@@ -71,7 +71,6 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FileIconBadge } from '@/components/shared/bits'
 import {
-  MAX_ATTACHMENT_TOTAL_BYTES,
   buildComposeSubject,
   buildOutboxRequest,
   buildQuotedReplyHtml,
@@ -981,7 +980,8 @@ export function ComposePage() {
     editor.setEditable(!needsOriginal || originalReady)
   }, [editor, needsOriginal, originalReady])
 
-  const attachmentCheck = validateAttachments(attachments)
+  const maxAttachmentBytes = composePreferences.attachmentLimitMb * 1024 * 1024
+  const attachmentCheck = validateAttachments(attachments, maxAttachmentBytes)
   const selectedSignature = mailSignatures.find((item) => item.id === signature) ?? null
   const scheduleCheck = scheduled ? validateSendAt(sendAt) : { ok: true }
   const validation = canSendCompose({
@@ -990,6 +990,7 @@ export function ComposePage() {
     scheduled,
     sendAt,
     sending,
+    maxAttachmentBytes,
   })
 
   function applyTemplate(template: MailTemplate) {
@@ -1165,7 +1166,7 @@ export function ComposePage() {
       if (attachments.some((item) => item.id === mock.extraAttachment?.id)) return
       const incoming = mock.extraAttachment
       const next = [...attachments, incoming]
-      const check = validateAttachments(next)
+      const check = validateAttachments(next, maxAttachmentBytes)
       if (!check.ok) {
         toast.error(check.error ?? '附件超过 25MB 上限')
         return
@@ -1192,7 +1193,7 @@ export function ComposePage() {
         kind: guessComposeAttachmentKind(item.name),
       }))
       const next = [...attachments, ...incoming]
-      const check = validateAttachments(next)
+      const check = validateAttachments(next, maxAttachmentBytes)
       if (!check.ok) {
         await invoke('compose:discardAttachments', { ids: incoming.map((item) => item.id) })
         toast.error(check.error ?? '附件超过 25MB 上限')
@@ -1218,6 +1219,35 @@ export function ComposePage() {
         // 清理失败不影响写信；暂存目录中的孤立文件不会发送
       }
     }
+  }
+
+  function resetComposeAfterSend() {
+    sendTokenRef.current =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `compose-${Date.now()}`
+    setDraftId(null)
+    setDraftSavedAt(null)
+    setSubject('')
+    setTo([])
+    setCc([])
+    setBcc([])
+    setShowCc(false)
+    setShowBcc(false)
+    setToInput('')
+    setCcInput('')
+    setBccInput('')
+    setToInvalid(false)
+    setAttachments([])
+    setScheduled(false)
+    setSendAt(defaultSendAt)
+    setSendError(null)
+    setMaybeSentId(null)
+    setOriginalError(null)
+    setOriginalLoading(false)
+    setOriginalReady(true)
+    editor?.commands.clearContent()
+    navigate('/compose?mode=new', { replace: true })
   }
 
   async function send() {
@@ -1274,7 +1304,8 @@ export function ComposePage() {
           } else {
             toast.success('邮件已发送')
           }
-          navigate('/mail')
+          if (composePreferences.afterSend === 'stay') resetComposeAfterSend()
+          else navigate('/mail')
           return
         }
         if (res.state === 'scheduled') {
@@ -1284,7 +1315,8 @@ export function ComposePage() {
           } else {
             toast.success('定时邮件已保存到本地发件箱')
           }
-          navigate('/mail')
+          if (composePreferences.afterSend === 'stay') resetComposeAfterSend()
+          else navigate('/mail')
           return
         }
         if (res.state === 'maybe_sent') {
@@ -1789,7 +1821,7 @@ export function ComposePage() {
               {attachmentCheck.totalBytes >= 1024 * 1024
                 ? `${(attachmentCheck.totalBytes / (1024 * 1024)).toFixed(1)} MB`
                 : `${Math.max(1, Math.round(attachmentCheck.totalBytes / 1024))} KB`}{' '}
-              / {Math.round(MAX_ATTACHMENT_TOTAL_BYTES / (1024 * 1024))} MB
+              / {composePreferences.attachmentLimitMb} MB
             </span>
           </div>
 
