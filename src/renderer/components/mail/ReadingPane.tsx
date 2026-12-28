@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArchiveIcon,
@@ -65,6 +65,13 @@ import { MailHtmlView } from '@/components/mail/MailHtmlView'
 import { SummaryCard } from '@/components/mail/SummaryCard'
 import { invoke } from '@/lib/ipc'
 import {
+  attachmentPreviewKind,
+  imageMimeForPreview,
+  MAX_IMAGE_PREVIEW_BYTES,
+  MAX_TEXT_PREVIEW_BYTES,
+  truncateTextPreview,
+} from '@/lib/attachmentPreview'
+import {
   attachmentStateMeta,
   isQuoteCollapsed,
   prepareMailHtml,
@@ -77,6 +84,14 @@ import { prototypeMock } from '@/lib/prototypeMock'
 import { mapMessageDto, useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { cn } from '@/lib/utils'
+
+type ReadingAttachment = Email['attachments'][number]
+
+type AttachmentPreviewState =
+  | { attachment: ReadingAttachment; status: 'loading' }
+  | { attachment: ReadingAttachment; status: 'error'; error: string }
+  | { attachment: ReadingAttachment; status: 'image'; dataUrl: string }
+  | { attachment: ReadingAttachment; status: 'text'; text: string; truncated: boolean }
 
 function JoinMeetingDialog({
   open,
@@ -184,6 +199,8 @@ export function ReadingPane({
   const [threadMessages, setThreadMessages] = useState<Email[] | null>(null)
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null)
   const [downloadingAll, setDownloadingAll] = useState(false)
+  const [previewState, setPreviewState] = useState<AttachmentPreviewState | null>(null)
+  const previewRequestRef = useRef(0)
 
   useEffect(() => {
     if (source !== 'live') return
@@ -264,10 +281,15 @@ export function ReadingPane({
   const icsAttachment = email.attachments.find((a) => a.kind === 'calendar')
   const quoteCollapsed = isQuoteCollapsed(quoteOpen, quoteSplit.hasQuote)
 
-  function saveAttachmentToDisk(name: string, contentType: string, contentBase64: string) {
+  function base64ToBytes(contentBase64: string): Uint8Array<ArrayBuffer> {
     const binary = atob(contentBase64)
     const bytes = new Uint8Array(binary.length)
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    return bytes
+  }
+
+  function saveAttachmentToDisk(name: string, contentType: string, contentBase64: string) {
+    const bytes = base64ToBytes(contentBase64)
     const url = URL.createObjectURL(new Blob([bytes], { type: contentType || 'application/octet-stream' }))
     const anchor = document.createElement('a')
     anchor.href = url
@@ -279,10 +301,14 @@ export function ReadingPane({
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
-  async function downloadAttachment(attachment: Email['attachments'][number]): Promise<boolean> {
+  async function fetchAttachment(
+    attachment: ReadingAttachment,
+  ): Promise<
+    | { ok: true; attachment: { name: string; contentType: string; size: number; contentBase64: string } }
+    | { ok: false; message: string }
+  > {
     if (source !== 'live') {
-      toast.info('演示模式不提供真实附件下载')
-      return false
+      return { ok: false, message: '演示模式不提供真实附件下载或预览' }
     }
     try {
       const res = await invoke('mail:downloadAttachment', {
@@ -290,19 +316,70 @@ export function ReadingPane({
         attachmentId: attachment.id,
       })
       if (!res.ok) {
-        toast.error(res.message ?? `无法下载 ${attachment.name}`)
-        return false
+        return { ok: false, message: res.message ?? `无法获取 ${attachment.name}` }
       }
-      saveAttachmentToDisk(res.attachment.name, res.attachment.contentType, res.attachment.contentBase64)
-      toast.success(`已开始下载 ${res.attachment.name}`)
-      return true
+      return { ok: true, attachment: res.attachment }
     } catch (error) {
-      toast.error(error instanceof Error ? `下载失败：${error.message}` : '下载失败，请稍后重试')
-      return false
+      return { ok: false, message: error instanceof Error ? `获取附件失败：${error.message}` : '获取附件失败，请稍后重试' }
     }
   }
 
-  async function downloadOne(attachment: Email['attachments'][number]) {
+  async function downloadAttachment(attachment: ReadingAttachment): Promise<boolean> {
+    const fetched = await fetchAttachment(attachment)
+    if (!fetched.ok) {
+      toast.error(fetched.message)
+      return false
+    }
+    saveAttachmentToDisk(
+      fetched.attachment.name,
+      fetched.attachment.contentType,
+      fetched.attachment.contentBase64,
+    )
+    toast.success(`已开始下载 ${fetched.attachment.name}`)
+    return true
+  }
+
+  async function previewAttachment(attachment: ReadingAttachment) {
+    const kind = attachmentPreviewKind(attachment.name)
+    if (kind === 'unsupported') {
+      toast.info('此类型暂不支持内联预览，请下载后在本地打开')
+      return
+    }
+    const requestId = previewRequestRef.current + 1
+    previewRequestRef.current = requestId
+    setPreviewState({ attachment, status: 'loading' })
+    const fetched = await fetchAttachment(attachment)
+    if (previewRequestRef.current !== requestId) return
+    if (!fetched.ok) {
+      setPreviewState({ attachment, status: 'error', error: fetched.message })
+      return
+    }
+    const bytes = base64ToBytes(fetched.attachment.contentBase64)
+    if (kind === 'image') {
+      if (bytes.length > MAX_IMAGE_PREVIEW_BYTES) {
+        setPreviewState({ attachment, status: 'error', error: '图片超过 10MB，无法内联预览，请下载后查看' })
+        return
+      }
+      const mime = imageMimeForPreview(attachment.name) ?? 'image/png'
+      setPreviewState({
+        attachment,
+        status: 'image',
+        dataUrl: `data:${mime};base64,${fetched.attachment.contentBase64}`,
+      })
+      return
+    }
+    const sample = bytes.length > MAX_TEXT_PREVIEW_BYTES ? bytes.subarray(0, MAX_TEXT_PREVIEW_BYTES) : bytes
+    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(sample)
+    const preview = truncateTextPreview(decoded)
+    setPreviewState({
+      attachment,
+      status: 'text',
+      text: preview.text,
+      truncated: bytes.length > MAX_TEXT_PREVIEW_BYTES || preview.truncated,
+    })
+  }
+
+  async function downloadOne(attachment: ReadingAttachment) {
     if (downloadingAttachmentId || downloadingAll) return
     setDownloadingAttachmentId(attachment.id)
     try {
@@ -717,6 +794,7 @@ export function ReadingPane({
                     sizeBytes: attachment.sizeBytes,
                   })
                   const meta = attachmentStateMeta(state)
+                  const previewKind = attachmentPreviewKind(attachment.name)
                   return (
                     <div
                       key={attachment.id}
@@ -742,8 +820,15 @@ export function ReadingPane({
                       <Button
                         variant="ghost"
                         size="xs"
-                        disabled
-                        title="附件预览尚在开发中；可先下载后在本地打开"
+                        disabled={source !== 'live' || previewKind === 'unsupported'}
+                        title={
+                          previewKind === 'unsupported'
+                            ? '此类型暂不支持内联预览，请下载后在本地打开'
+                            : source === 'live'
+                              ? '从服务器获取附件并内联预览'
+                              : '演示模式不提供真实附件预览'
+                        }
+                        onClick={() => void previewAttachment(attachment)}
                       >
                         预览
                       </Button>
@@ -845,6 +930,74 @@ export function ReadingPane({
             <Button onClick={() => void createLabel()} disabled={newLabelBusy || !newLabelName.trim()}>
               {newLabelBusy ? <Spinner data-icon="inline-start" /> : null}
               创建并应用
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={previewState !== null}
+        onOpenChange={(open) => {
+          if (open) return
+          previewRequestRef.current += 1
+          setPreviewState(null)
+        }}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>附件预览</DialogTitle>
+            <DialogDescription>
+              {previewState?.attachment.name}
+              {previewState ? ` · ${previewState.attachment.size}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          {previewState?.status === 'loading' && (
+            <div className="flex min-h-40 items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Spinner />
+              正在从服务器获取附件…
+            </div>
+          )}
+          {previewState?.status === 'error' && (
+            <Alert variant="destructive">
+              <AlertTitle>预览不可用</AlertTitle>
+              <AlertDescription>{previewState.error}</AlertDescription>
+            </Alert>
+          )}
+          {previewState?.status === 'image' && (
+            <div className="flex max-h-[65vh] items-center justify-center overflow-auto rounded-lg border bg-muted/20 p-2">
+              <img
+                src={previewState.dataUrl}
+                alt={previewState.attachment.name}
+                className="max-h-[62vh] max-w-full object-contain"
+              />
+            </div>
+          )}
+          {previewState?.status === 'text' && (
+            <>
+              <pre className="max-h-[62vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted/20 p-3 font-mono text-xs">
+                {previewState.text}
+              </pre>
+              {previewState.truncated && (
+                <p className="text-[11px] text-muted-foreground">预览已截断，完整内容请下载后查看。</p>
+              )}
+            </>
+          )}
+          <DialogFooter>
+            {previewState && previewState.status !== 'loading' && (
+              <Button
+                variant="outline"
+                onClick={() => void downloadAttachment(previewState.attachment)}
+              >
+                下载附件
+              </Button>
+            )}
+            <Button
+              onClick={() => {
+                previewRequestRef.current += 1
+                setPreviewState(null)
+              }}
+            >
+              关闭
             </Button>
           </DialogFooter>
         </DialogContent>
