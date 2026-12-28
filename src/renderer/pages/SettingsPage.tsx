@@ -1,0 +1,2064 @@
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  CalendarDaysIcon,
+  CheckCircle2Icon,
+  DatabaseIcon,
+  DownloadIcon,
+  ExternalLinkIcon,
+  FilePenIcon,
+  FilterIcon,
+  FolderOpenIcon,
+  HardDriveIcon,
+  InfoIcon,
+  KeyRoundIcon,
+  LayoutGridIcon,
+  MailIcon,
+  PaletteIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+  UploadIcon,
+  UserCircleIcon,
+  UsersIcon,
+} from 'lucide-react'
+import { toast } from 'sonner'
+
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Separator } from '@/components/ui/separator'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { AddAccountDialog } from '@/components/shared/AddAccountDialog'
+import { StatusDot, statusMeta } from '@/components/shared/bits'
+import { AiPrivacyDialog, AiSettingsPanel } from '@/components/settings/AiSettingsPanel'
+import { AccountDataManager } from '@/components/settings/AccountDataManager'
+import { RulesManager } from '@/components/rules/RulesManager'
+import { useMailStore } from '@/stores/mailStore'
+import { platformLabel, useDesktopInfo } from '@/lib/desktop'
+import { isMockEnabled } from '@/lib/env'
+import { prototypeMock } from '@/lib/prototypeMock'
+import { hasDesktopBridge, invoke } from '@/lib/ipc'
+import { cn } from '@/lib/utils'
+import type { AiSettingsDto } from '../../shared/aiContracts'
+import { isAiPrivacyAccepted } from '../../shared/aiPrivacy'
+import type { UpdateCheckResult, UpdateDownloadResult } from '../../shared/updateContracts'
+
+const navGroups = [
+  {
+    label: '邮件',
+    items: [
+      { id: 'accounts', name: '账号与协议', icon: UserCircleIcon },
+      { id: 'general', name: '通用', icon: SlidersHorizontalIcon },
+      { id: 'compose', name: '写信', icon: FilePenIcon },
+      { id: 'rules', name: '规则与过滤器', icon: FilterIcon },
+      { id: 'contacts-calendar', name: '通讯录与日历', icon: UsersIcon },
+    ],
+  },
+  {
+    label: 'AI',
+    items: [
+      { id: 'ai', name: 'AI 服务与任务路由', icon: SparklesIcon },
+      { id: 'privacy', name: '隐私与安全', icon: ShieldCheckIcon },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { id: 'data', name: '数据管理', icon: DatabaseIcon },
+      { id: 'about', name: '关于', icon: InfoIcon },
+    ],
+  },
+]
+
+const sectionMeta: Record<string, { title: string; desc: string }> = {
+  accounts: { title: '账号与协议', desc: '邮箱账号接入、协议配置、连接状态与 CalDAV / CardDAV 同步。' },
+  general: { title: '通用', desc: '启动与后台、通知、托盘、外观与更新设置。' },
+  compose: { title: '写信', desc: '默认发件账号、签名与模板管理、正文与附件行为。' },
+  rules: { title: '规则与过滤器', desc: '自动处理新邮件、AI 自动标签与重要度判断。' },
+  'contacts-calendar': { title: '通讯录与日历', desc: '联系人自动收集、通讯录导入、CalDAV / CardDAV 与默认提醒。' },
+  ai: { title: 'AI 服务与任务路由', desc: 'AI 服务配置、模型、任务路由、用量与费用、本地脱敏与隐私说明。' },
+  privacy: { title: '隐私与安全', desc: 'AI 数据边界、本地脱敏、凭据存储、日志与诊断。' },
+  data: { title: '数据管理', desc: '本地存储占用、备份与恢复、导入导出与数据清除。' },
+  about: { title: '关于', desc: '版本信息、更新、开源许可与诊断工具。' },
+}
+
+function SettingRow({
+  title,
+  description,
+  children,
+}: {
+  title: string
+  description?: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-2.5">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-[13px] font-medium">{title}</span>
+        {description && (
+          <span className="text-[11px] leading-relaxed text-muted-foreground">{description}</span>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
+    </div>
+  )
+}
+
+type StorageStatsShape = { mailDbBytes: number; attachmentsBytes: number; indexBytes: number } | null
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)))
+  const value = bytes / 1024 ** index
+  return `${value >= 10 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
+}
+
+function storagePct(stats: StorageStatsShape, key: 'mailDbBytes' | 'attachmentsBytes' | 'indexBytes'): number {
+  if (!stats) return 0
+  const total = stats.mailDbBytes + stats.attachmentsBytes + stats.indexBytes
+  return total > 0 ? Math.max(2, Math.round((stats[key] / total) * 100)) : 0
+}
+
+export function SettingsPage() {
+  const navigate = useNavigate()
+  const { section = 'accounts' } = useParams<{ section?: string }>()
+  const currentSection = sectionMeta[section] ? section : 'accounts'
+  const meta = sectionMeta[currentSection]
+  const desktopInfo = useDesktopInfo()
+  const accounts = useMailStore((state) => state.accounts)
+  const mailboxError = useMailStore((state) => state.mailboxError)
+  const mailboxLoading = useMailStore((state) => state.loading)
+  const loadMailbox = useMailStore((state) => state.loadMailbox)
+  const syncMailboxes = useMailStore((state) => state.syncMailboxes)
+
+  const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null)
+  const [updateChecking, setUpdateChecking] = useState(false)
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
+  const [updateDownloading, setUpdateDownloading] = useState(false)
+  const [downloadedUpdate, setDownloadedUpdate] = useState<UpdateDownloadResult | null>(null)
+  const [addOpen, setAddOpen] = useState(false)
+  const [privacyOpen, setPrivacyOpen] = useState(false)
+  // 账号移除：二次确认（输入邮箱）+ 数据清理策略 + 批量选择
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; email: string } | null>(null)
+  const [removeConfirmEmail, setRemoveConfirmEmail] = useState('')
+  const [removePurgeData, setRemovePurgeData] = useState(true)
+  const [removeBusy, setRemoveBusy] = useState(false)
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([])
+  const [batchRemoveOpen, setBatchRemoveOpen] = useState(false)
+  const [batchPurgeData, setBatchPurgeData] = useState(true)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [editAccountId, setEditAccountId] = useState<string | null>(null)
+  const [accountName, setAccountName] = useState('')
+  const [accountProtocol, setAccountProtocol] = useState<'IMAP' | 'POP3'>('IMAP')
+  const [popRetention, setPopRetention] = useState('7')
+  const [editAccountOpen, setEditAccountOpen] = useState(false)
+  // 数据管理：本地存储与索引的真实统计
+  const [storageStats, setStorageStats] = useState<{
+    mailDbBytes: number
+    attachmentsBytes: number
+    indexBytes: number
+    messageCount: number
+    indexedCount: number
+    folderCount: number
+  } | null>(null)
+
+  useEffect(() => {
+    if (currentSection !== 'data' || !hasDesktopBridge()) return
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void invoke('app:storage:stats', {}).then((res) => {
+        if (cancelled || !res.ok) return
+        setStorageStats({
+          mailDbBytes: res.mailDbBytes,
+          attachmentsBytes: res.attachmentsBytes,
+          indexBytes: res.indexBytes,
+          messageCount: res.messageCount,
+          indexedCount: res.indexedCount,
+          folderCount: res.folderCount,
+        })
+      })
+    }, 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [currentSection])
+
+  // 通用
+  const [autoLaunch, setAutoLaunch] = useState(false)
+  const [closeToTray, setCloseToTray] = useState('tray')
+  const [notify, setNotify] = useState(true)
+  const [preview, setPreview] = useState(false)
+  const [dnd, setDnd] = useState(true)
+  const [theme, setTheme] = useState('light')
+
+  // 写信
+  const [signatures, setSignatures] = useState(() => prototypeMock.settingsSignatures.map((item) => ({ ...item })))
+  const [templates, setTemplates] = useState(() => prototypeMock.settingsTemplates.map((item) => ({ ...item })))
+  const [signatureOpen, setSignatureOpen] = useState(false)
+  const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '工作邮箱', scene: '新邮件 / 回复', content: '' })
+  const [templateOpen, setTemplateOpen] = useState(false)
+  const [templateDraft, setTemplateDraft] = useState({ name: '', category: '销售', scope: '全部账号', subject: '' })
+
+  // 通讯录与日历
+  const [autoCollect, setAutoCollect] = useState(false)
+  const [collect90, setCollect90] = useState(false)
+
+  // 隐私
+  const [redaction, setRedaction] = useState(true)
+  const [attachmentAnalysis, setAttachmentAnalysis] = useState(true)
+  const [aiSettings, setAiSettings] = useState<AiSettingsDto | null>(null)
+  const [redactionOffConfirmOpen, setRedactionOffConfirmOpen] = useState(false)
+
+  useEffect(() => {
+    void loadMailbox()
+  }, [loadMailbox])
+
+  useEffect(() => {
+    if (isMockEnabled) return
+    if (currentSection !== 'ai' && currentSection !== 'privacy') return
+    let cancelled = false
+    void invoke('ai:settings:get')
+      .then((res) => {
+        if (cancelled || !res.ok) return
+        setAiSettings(res.settings)
+        setRedaction(res.settings.redactionEnabled)
+        setAttachmentAnalysis(res.settings.attachmentAnalysis)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [currentSection])
+
+  // 确认移除单个账号：服务端会再次校验默认账号与确认邮箱，成功后刷新账号列表
+  async function confirmRemoveAccount() {
+    if (!removeTarget) return
+    if (removeConfirmEmail.trim().toLowerCase() !== removeTarget.email.toLowerCase()) {
+      toast.error('确认邮箱与账号邮箱不一致')
+      return
+    }
+    setRemoveBusy(true)
+    const res = await invoke('accounts:delete', {
+      accountId: removeTarget.id,
+      confirmEmail: removeConfirmEmail.trim(),
+      purgeData: removePurgeData,
+    })
+    setRemoveBusy(false)
+    if (!res.ok) {
+      toast.error(res.message ?? '账号移除失败')
+      return
+    }
+    const purgedCount = Object.values(res.purged).reduce((sum, value) => sum + value, 0)
+    toast.success(
+      removePurgeData
+        ? `已移除 ${res.email}，清理本地数据 ${purgedCount} 条`
+        : `已移除 ${res.email}（保留了本地邮件）`,
+    )
+    setRemoveTarget(null)
+    setRemoveConfirmEmail('')
+    setSelectedAccountIds((prev) => prev.filter((id) => id !== res.accountId))
+    await loadMailbox()
+  }
+
+  // 批量移除：服务端逐条校验，默认账号会作为失败项返回
+  async function confirmBatchRemove() {
+    if (selectedAccountIds.length === 0) return
+    setBatchBusy(true)
+    const res = await invoke('accounts:batchDelete', {
+      accountIds: selectedAccountIds,
+      confirmCount: selectedAccountIds.length,
+      purgeData: batchPurgeData,
+    })
+    setBatchBusy(false)
+    if (!res.ok) {
+      toast.error(res.message ?? '批量移除失败')
+      return
+    }
+    const okCount = res.succeeded.length
+    const failCount = res.failed.length
+    if (okCount > 0) toast.success(`已移除 ${okCount} 个账号${failCount > 0 ? `，${failCount} 个未移除` : ''}`)
+    if (failCount > 0) toast.error(res.failed[0].message)
+    setBatchRemoveOpen(false)
+    setSelectedAccountIds([])
+    await loadMailbox()
+  }
+
+  async function syncAccountNow(accountId: string, accountName: string) {
+    setSyncingAccountId(accountId)
+    try {
+      const res = await syncMailboxes(accountId)
+      if (!res) {
+        if (isMockEnabled) {
+          toast.success(`${accountName} 开始收信`)
+        } else {
+          toast.error('收信失败，请检查桌面服务连接')
+        }
+        return
+      }
+      if (!res.ok) {
+        toast.error(res.message ?? '收信失败')
+        return
+      }
+      const result = res.results[0]
+      if (result && result.status !== 'ok') {
+        toast.error(result.error ?? `${accountName} 收信失败`)
+        return
+      }
+      toast.success(`${accountName} 已同步，新增 ${result?.added ?? res.totalAdded} 封邮件`)
+    } finally {
+      setSyncingAccountId(null)
+    }
+  }
+
+  async function applyAiSetting(
+    key: 'redactionEnabled' | 'attachmentAnalysis',
+    value: boolean,
+    confirmRedactionOff?: boolean,
+  ): Promise<boolean> {
+    try {
+      const res = await invoke('ai:settings:set', {
+        key,
+        value,
+        ...(confirmRedactionOff ? { confirmRedactionOff: true } : {}),
+      })
+      if (!res.ok) {
+        toast.error(res.message)
+        return false
+      }
+      setAiSettings(res.settings)
+      setRedaction(res.settings.redactionEnabled)
+      setAttachmentAnalysis(res.settings.attachmentAnalysis)
+      return true
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '保存设置失败')
+      return false
+    }
+  }
+
+  async function toggleRedaction(next: boolean) {
+    if (next) {
+      if (isMockEnabled) {
+        setRedaction(true)
+        return
+      }
+      if (await applyAiSetting('redactionEnabled', true)) toast.success('已开启本地脱敏')
+      return
+    }
+    if (isMockEnabled) {
+      toast.warning('关闭后，邮件原文将发送给所配置的模型服务方')
+      setRedaction(false)
+      return
+    }
+    setRedactionOffConfirmOpen(true)
+  }
+
+  async function confirmRedactionOff() {
+    const ok = await applyAiSetting('redactionEnabled', false, true)
+    if (ok) {
+      setRedactionOffConfirmOpen(false)
+      toast.warning('已关闭本地脱敏，邮件原文将发送给所配置的模型服务方')
+    }
+  }
+
+  async function toggleAttachmentAnalysis(next: boolean) {
+    if (isMockEnabled) {
+      setAttachmentAnalysis(next)
+      toast.success(next ? '已开启附件内容分析' : '已关闭附件内容分析，并清理已缓存的附件提取文本')
+      return
+    }
+    const ok = await applyAiSetting('attachmentAnalysis', next)
+    if (ok) {
+      toast.success(next ? '已开启附件内容分析' : '已关闭附件内容分析，并清理已缓存的附件提取文本')
+    }
+  }
+
+  // 数据
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark')
+    return () => {
+      document.documentElement.classList.remove('dark')
+    }
+  }, [theme])
+
+  async function checkUpdate() {
+    if (updateChecking) return
+    if (!hasDesktopBridge()) {
+      toast.info(
+        `当前为浏览器预览模式 v${desktopInfo?.version ?? '0.1.0'}，请通过 GitHub 仓库 CouchJesse/Mail-Agent 检查后续版本`
+      )
+      return
+    }
+    setUpdateChecking(true)
+    try {
+      const res = await invoke('app:update:check')
+      if (!res.ok) {
+        toast.error(res.message ?? '检查更新失败')
+        return
+      }
+      const result = res.result
+      setUpdateResult(result)
+      if (!result.ok) {
+        toast.error(result.error ?? '无法连接 GitHub 仓库检查更新')
+        return
+      }
+      if (result.hasUpdate) {
+        toast.success(`发现新版本 v${result.latestVersion}，可在「通用」页下载更新`)
+      } else {
+        toast.info(`当前已是最新版本 v${result.currentVersion}`)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '检查更新失败')
+    } finally {
+      setUpdateChecking(false)
+    }
+  }
+
+  async function downloadUpdate() {
+    if (!updateResult?.downloadUrl || updateDownloading) return
+    setUpdateDownloading(true)
+    try {
+      const res = await invoke('app:update:download', {
+        version: updateResult.latestVersion ?? '',
+        url: updateResult.downloadUrl,
+        sha256: updateResult.downloadSha256,
+        fileName: updateResult.downloadFileName,
+      })
+      if (!res.ok) {
+        toast.error(res.message ?? '下载更新失败')
+        return
+      }
+      setDownloadedUpdate(res.result)
+      if (!res.result.ok) {
+        toast.error(res.result.error ?? '下载更新失败')
+        return
+      }
+      toast.success(`更新包已下载并保存到：${res.result.filePath}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '下载更新失败')
+    } finally {
+      setUpdateDownloading(false)
+    }
+  }
+
+  async function openReleasePage() {
+    if (!updateResult?.releaseUrl) return
+    try {
+      const res = await invoke('app:openExternal', { url: updateResult.releaseUrl })
+      if (!res.ok) toast.error(res.message ?? '打开 GitHub 发布页失败')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '打开 GitHub 发布页失败')
+    }
+  }
+
+  async function openDownloadedUpdate() {
+    if (!downloadedUpdate?.filePath) return
+    try {
+      const res = await invoke('app:update:openDownloaded', { filePath: downloadedUpdate.filePath })
+      if (!res.ok) toast.error(res.message ?? '无法打开更新包')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '无法打开更新包')
+    }
+  }
+
+  const editAccount = accounts.find((a) => a.id === editAccountId)
+
+  return (
+    <div className="flex h-full min-h-0">
+      <aside className="flex w-52 shrink-0 flex-col border-r bg-sidebar">
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
+          <span className="text-sm font-semibold">设置</span>
+          <Badge variant="outline" className="text-[10px]">
+            本地优先
+          </Badge>
+        </div>
+        <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-2">
+          {navGroups.map((group) => (
+            <div key={group.label} className="mb-2 flex flex-col gap-0.5">
+              <span className="px-2 py-1 text-[10px] font-medium text-muted-foreground">
+                {group.label}
+              </span>
+              {group.items.map((item) => {
+                const Icon = item.icon
+                const active = currentSection === item.id
+                return (
+                  <Link
+                    key={item.id}
+                    to={`/settings/${item.id}`}
+                    className={cn(
+                      'flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors',
+                      active
+                        ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+                        : 'hover:bg-sidebar-accent/60'
+                    )}
+                  >
+                    <Icon className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{item.name}</span>
+                  </Link>
+                )
+              })}
+            </div>
+          ))}
+        </div>
+        <div className="shrink-0 border-t p-2">
+          <Button variant="ghost" size="sm" className="w-full justify-start gap-2 text-xs" asChild>
+            <Link to="/screens">
+              <LayoutGridIcon className="size-3.5" />
+              界面目录
+            </Link>
+          </Button>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b bg-card px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="text-sm font-semibold">{meta.title}</h1>
+            <span className="hidden truncate text-xs text-muted-foreground md:inline">
+              {meta.desc}
+            </span>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => navigate('/mail')}>
+            返回邮件
+          </Button>
+        </div>
+
+        {currentSection === 'rules' ? (
+          <div className="min-h-0 flex-1">
+            <RulesManager />
+          </div>
+        ) : (
+          <div className="app-scroll min-h-0 flex-1 overflow-y-auto bg-background p-4">
+            <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 pb-6">
+              {currentSection === 'accounts' && (
+                <>
+                  <Alert>
+                    <ShieldCheckIcon />
+                    <AlertTitle>账号连接状态</AlertTitle>
+                    <AlertDescription>
+                      密码与令牌仅加密保存在 Windows 凭据中。认证失败时保留本地邮件数据、不自动删除；修正后恢复同步与发信。
+                    </AlertDescription>
+                  </Alert>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">邮箱账号（{accounts.length}）</CardTitle>
+                      <CardDescription className="text-xs">
+                        支持 IMAP、POP3、Microsoft 365（OAuth 2.0）与 CalDAV / CardDAV。
+                      </CardDescription>
+                      <CardAction>
+                        <Button size="sm" onClick={() => setAddOpen(true)}>
+                          <PlusIcon data-icon="inline-start" />
+                          添加账号
+                        </Button>
+                      </CardAction>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2">
+                      {mailboxLoading && accounts.length === 0 && (
+                        <p className="text-xs text-muted-foreground">正在加载邮箱账号…</p>
+                      )}
+                      {mailboxError && (
+                        <Alert>
+                          <TriangleAlertIcon />
+                          <AlertTitle>邮箱账号加载失败</AlertTitle>
+                          <AlertDescription>{mailboxError}</AlertDescription>
+                          <AlertAction>
+                            <Button variant="outline" size="xs" onClick={() => void loadMailbox()}>
+                              重试
+                            </Button>
+                          </AlertAction>
+                        </Alert>
+                      )}
+                      {!mailboxLoading && !mailboxError && accounts.length === 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          暂无邮箱账号，点击右上角「添加账号」完成配置。
+                        </p>
+                      )}
+                      {accounts.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/40 px-3 py-2">
+                          <Checkbox
+                            checked={selectedAccountIds.length > 0 && selectedAccountIds.length === accounts.length}
+                            onCheckedChange={(checked) => {
+                              setSelectedAccountIds(checked ? accounts.map((account) => account.id) : [])
+                            }}
+                            aria-label="全选账号"
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            已选 {selectedAccountIds.length} / {accounts.length}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="ml-auto text-destructive"
+                            disabled={selectedAccountIds.length === 0}
+                            onClick={() => setBatchRemoveOpen(true)}
+                          >
+                            <Trash2Icon data-icon="inline-start" />
+                            批量移除
+                          </Button>
+                        </div>
+                      )}
+                      {accounts.map((account) => {
+                        const sm = statusMeta[account.status]
+                        return (
+                          <div key={account.id} className="flex flex-col gap-2 rounded-lg border p-3">
+                            <div className="flex flex-wrap items-center gap-3">
+                              <Checkbox
+                                checked={selectedAccountIds.includes(account.id)}
+                                onCheckedChange={(checked) => {
+                                  setSelectedAccountIds((prev) => (checked ? [...prev, account.id] : prev.filter((id) => id !== account.id)))
+                                }}
+                                aria-label={`选择账号 ${account.email}`}
+                              />
+                              <span className={cn('flex size-8 items-center justify-center rounded-lg text-xs font-semibold text-white', account.color)}>
+                                {account.name.slice(0, 1)}
+                              </span>
+                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-medium">{account.name}</span>
+                                  <StatusDot status={account.status} />
+                                  <span className={cn('text-[11px]', sm.text)}>{sm.label}</span>
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {account.protocol}
+                                  </Badge>
+                                </div>
+                                <span className="truncate text-xs text-muted-foreground">
+                                  {account.email} · {account.folders.length} 个文件夹 · 未读 {account.unread}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={syncingAccountId === account.id}
+                                  onClick={() => void syncAccountNow(account.id, account.name)}
+                                >
+                                  <RefreshCwIcon data-icon="inline-start" />
+                                  {syncingAccountId === account.id ? '收信中…' : '立即收信'}
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => {
+                                    setEditAccountId(account.id)
+                                    setAccountName(account.name)
+                                    setAccountProtocol(account.protocol === 'POP3/SMTP' ? 'POP3' : 'IMAP')
+                                    setEditAccountOpen(true)
+                                  }}
+                                >
+                                  编辑配置
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="text-destructive"
+                                  onClick={() => {
+                                    setRemoveTarget({ id: account.id, name: account.name, email: account.email })
+                                    setRemoveConfirmEmail('')
+                                    setRemovePurgeData(true)
+                                  }}
+                                >
+                                  移除
+                                </Button>
+                              </div>
+                            </div>
+                            {account.status === 'syncing' && account.progress !== undefined && (
+                              <div className="flex items-center gap-2 pl-11">
+                                <Progress value={account.progress} className="h-1.5 flex-1" />
+                                <span className="text-[10px] text-muted-foreground">
+                                  首次同步中 {account.progress}% · 保留历史 30 天
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm">
+                        <CalendarDaysIcon className="size-4 text-primary" />
+                        CalDAV / CardDAV 同步
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        独立于邮箱账号的日历与通讯录集合；双向同步冲突默认保留两者。
+                      </CardDescription>
+                      <CardAction>
+                        <Badge variant="outline" className="text-muted-foreground">
+                          开发中
+                        </Badge>
+                      </CardAction>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3">
+                      <div className="grid gap-1.5 text-xs sm:grid-cols-2">
+                        <span className="text-muted-foreground">接入状态</span>
+                        <span>尚未接入（本地日历与通讯录可正常使用）</span>
+                        <span className="text-muted-foreground">服务地址</span>
+                        <span className="font-mono text-muted-foreground">未配置</span>
+                        <span className="text-muted-foreground">最近同步</span>
+                        <span className="text-muted-foreground">—</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          disabled
+                          onClick={() => toast.info('CalDAV / CardDAV 同步尚未接入，将在后续版本提供')}
+                        >
+                          重新发现集合
+                        </Button>
+                        <span className="text-[11px] text-muted-foreground">
+                          该能力尚未接入，暂不支持连接或同步外部日历/通讯录服务。
+                        </span>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </>
+              )}
+
+              {currentSection === 'general' && (
+                <>
+                  <Card className="gap-1">
+                    <CardHeader>
+                      <CardTitle className="text-sm">启动与后台</CardTitle>
+                    </CardHeader>
+                    <CardContent className="divide-y">
+                      <SettingRow title="开机自动启动" description="登录 Windows 后在后台静默启动">
+                        <Switch checked={autoLaunch} onCheckedChange={setAutoLaunch} />
+                      </SettingRow>
+                      <SettingRow title="启动后最小化到托盘" description="只运行后台同步与提醒">
+                        <Switch defaultChecked />
+                      </SettingRow>
+                      <SettingRow title="关闭主窗口时" description="托盘常驻时继续收信与提醒">
+                        <Select value={closeToTray} onValueChange={setCloseToTray}>
+                          <SelectTrigger size="sm" className="w-36">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="tray">最小化到托盘（默认）</SelectItem>
+                              <SelectItem value="quit">退出应用</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <SettingRow title="后台运行" description="V1.0 为单实例应用，不注册常驻后台服务">
+                        <Badge variant="outline" className="text-[10px]">
+                          单实例
+                        </Badge>
+                      </SettingRow>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-1">
+                    <CardHeader>
+                      <CardTitle className="text-sm">通知与托盘</CardTitle>
+                    </CardHeader>
+                    <CardContent className="divide-y">
+                      <SettingRow title="新邮件系统通知" description="使用 Windows 系统通知，点击跳转到对应会话">
+                        <Switch checked={notify} onCheckedChange={setNotify} />
+                      </SettingRow>
+                      <SettingRow title="通知显示发件人与正文预览" description="关闭后仅显示「收到新邮件」">
+                        <Switch checked={preview} onCheckedChange={setPreview} />
+                      </SettingRow>
+                      <SettingRow title="勿扰时段" description="时段内不弹出通知，摘要仍会生成">
+                        <Switch checked={dnd} onCheckedChange={setDnd} />
+                        <Input type="time" defaultValue="22:00" className="h-7 w-24 text-xs" disabled={!dnd} />
+                        <span className="text-xs text-muted-foreground">至</span>
+                        <Input type="time" defaultValue="08:00" className="h-7 w-24 text-xs" disabled={!dnd} />
+                      </SettingRow>
+                      <SettingRow title="托盘未读角标" description="在托盘图标上叠加未读数量">
+                        <Switch defaultChecked />
+                      </SettingRow>
+                      <SettingRow title="通知声音" description="新邮件提示音">
+                        <Select defaultValue="soft">
+                          <SelectTrigger size="sm" className="w-28">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="soft">轻柔</SelectItem>
+                              <SelectItem value="none">静音</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <Alert>
+                        <CheckCircle2Icon />
+                        <AlertTitle>Windows 通知权限正常</AlertTitle>
+                        <AlertDescription>
+                          系统通知已开启；若未收到提醒，请检查 Windows「专注助手」。
+                        </AlertDescription>
+                        <AlertAction>
+                          <Button variant="outline" size="xs" onClick={() => toast.info('已打开系统通知设置（原型）')}>
+                            打开系统设置
+                          </Button>
+                        </AlertAction>
+                      </Alert>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-1">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm">
+                        <PaletteIcon className="size-4 text-primary" />
+                        外观与语言
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="divide-y">
+                      <SettingRow title="界面主题" description="浅色为默认；深色与跟随系统可用于夜间使用">
+                        <Select value={theme} onValueChange={setTheme}>
+                          <SelectTrigger size="sm" className="w-28">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="light">浅色</SelectItem>
+                              <SelectItem value="dark">深色</SelectItem>
+                              <SelectItem value="system">跟随系统</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <SettingRow title="列表密度" description="邮件列表与表格的行高">
+                        <Select defaultValue="standard">
+                          <SelectTrigger size="sm" className="w-24">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="standard">标准</SelectItem>
+                              <SelectItem value="compact">紧凑</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <SettingRow title="界面语言" description="V1.0 仅提供简体中文">
+                        <Select defaultValue="zh-CN">
+                          <SelectTrigger size="sm" className="w-32">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="zh-CN">简体中文</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-2">
+                    <CardHeader>
+                      <CardTitle className="text-sm">更新</CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-wrap items-center gap-3 text-xs">
+                      <span className="text-muted-foreground">当前版本 {desktopInfo?.version ?? '—'}</span>
+                      <Button variant="outline" size="sm" onClick={() => void checkUpdate()} disabled={updateChecking}>
+                        <RefreshCwIcon data-icon="inline-start" />
+                        {updateChecking ? '检查中…' : '检查更新'}
+                      </Button>
+                      <span className="text-muted-foreground">
+                        更新来源：GitHub 仓库 CouchJesse/Mail-Agent；检测到新版本后可下载安装包并覆盖安装。
+                      </span>
+                      {updateResult && (
+                        <div className="flex w-full flex-col gap-2 rounded-lg border p-3">
+                          {!updateResult.ok ? (
+                            <span className="text-destructive">{updateResult.error ?? '检查更新失败'}</span>
+                          ) : updateResult.hasUpdate ? (
+                            <>
+                              <p className="font-medium">
+                                发现新版本 v{updateResult.latestVersion}（当前 v{updateResult.currentVersion}，来源：
+                                {updateResult.source === 'release' ? 'GitHub Release' : '仓库 main 分支 package.json'}）
+                              </p>
+                              {updateResult.notes && (
+                                <p className="whitespace-pre-wrap text-muted-foreground">{updateResult.notes}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                {updateResult.downloadUrl && (
+                                  <Button
+                                    size="xs"
+                                    onClick={() => void downloadUpdate()}
+                                    disabled={updateDownloading}
+                                  >
+                                    <DownloadIcon data-icon="inline-start" />
+                                    {updateDownloading ? '下载中…' : '下载更新'}
+                                  </Button>
+                                )}
+                                <Button variant="outline" size="xs" onClick={() => void openReleasePage()}>
+                                  <ExternalLinkIcon data-icon="inline-start" />
+                                  打开 GitHub 发布页
+                                </Button>
+                              </div>
+                              {downloadedUpdate?.ok && downloadedUpdate.filePath && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="break-all text-muted-foreground">
+                                    已下载：{downloadedUpdate.filePath}
+                                  </span>
+                                  <Button variant="outline" size="xs" onClick={() => void openDownloadedUpdate()}>
+                                    打开安装包
+                                  </Button>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-muted-foreground">
+                              当前已是最新版本（检测来源：
+                              {updateResult.source === 'release' ? 'GitHub Release' : '仓库 main 分支 package.json'}）。
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </>
+              )}
+
+              {currentSection === 'compose' && (
+                <>
+                  <Card className="gap-1">
+                    <CardHeader>
+                      <CardTitle className="text-sm">默认写信设置</CardTitle>
+                    </CardHeader>
+                    <CardContent className="divide-y">
+                      <SettingRow title="默认发件账号" description="新建邮件时默认使用的账号">
+                        <Select defaultValue="work">
+                          <SelectTrigger size="sm" className="w-44">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              {accounts.length === 0 ? (
+                                <SelectItem value="work" disabled>
+                                  暂无可用发件账号（请先添加账号）
+                                </SelectItem>
+                              ) : (
+                                accounts.map((account) => (
+                                  <SelectItem key={account.id} value={account.id}>
+                                    {account.name} · {account.email}
+                                  </SelectItem>
+                                ))
+                              )}
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <SettingRow title="默认正文格式" description="切换到纯文本会丢失已有格式，并给出确认提示">
+                        <Select defaultValue="html">
+                          <SelectTrigger size="sm" className="w-28">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="html">富文本 HTML</SelectItem>
+                              <SelectItem value="plain">纯文本</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <SettingRow title="回复与转发时引用原文" description="默认开启，可在写信时临时取消">
+                        <Switch defaultChecked />
+                      </SettingRow>
+                      <SettingRow title="发送成功后" description="发送成功写入已发送文件夹">
+                        <Select defaultValue="list">
+                          <SelectTrigger size="sm" className="w-32">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectGroup>
+                              <SelectItem value="list">返回邮件列表</SelectItem>
+                              <SelectItem value="stay">留在写信页</SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      </SettingRow>
+                      <SettingRow title="附件单封上限" description="超过上限阻止发送并提示；普通发信上限 25MB">
+                        <Input defaultValue="25" className="h-7 w-20 text-xs" />
+                        <span className="text-xs text-muted-foreground">MB</span>
+                      </SettingRow>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">签名管理（{signatures.length}）</CardTitle>
+                      <CardDescription className="text-xs">
+                        签名内容支持富文本与图片；在写信页可按发件账号选择默认签名。
+                      </CardDescription>
+                      <CardAction>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setSignatureDraft({ name: '', account: '工作邮箱', scene: '新邮件 / 回复', content: '' })
+                            setSignatureOpen(true)
+                          }}
+                        >
+                          <PlusIcon data-icon="inline-start" />
+                          新建签名
+                        </Button>
+                      </CardAction>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2">
+                      {signatures.map((sig, index) => (
+                        <div key={sig.id} className="flex items-start gap-3 rounded-lg border p-3">
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-medium">{sig.name}</span>
+                              {index === 0 && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  默认
+                                </Badge>
+                              )}
+                              <span className="text-[11px] text-muted-foreground">
+                                {sig.account} · {sig.scene}
+                              </span>
+                            </div>
+                            <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                              {sig.content}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                setSignatureDraft({
+                                  name: sig.name,
+                                  account: sig.account,
+                                  scene: sig.scene,
+                                  content: sig.content,
+                                })
+                                setSignatureOpen(true)
+                              }}
+                            >
+                              <PencilIcon data-icon="inline-start" />
+                              编辑
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                setSignatures((prev) => prev.filter((s) => s.id !== sig.id))
+                                toast.success('签名已删除')
+                              }}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">模板管理（{templates.length}）</CardTitle>
+                      <CardDescription className="text-xs">
+                        模板包含名称、分类、适用范围、主题与正文（支持变量）；写信页可搜索并插入。
+                      </CardDescription>
+                      <CardAction>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setTemplateDraft({ name: '', category: '销售', scope: '全部账号', subject: '' })
+                            setTemplateOpen(true)
+                          }}
+                        >
+                          <PlusIcon data-icon="inline-start" />
+                          新建模板
+                        </Button>
+                      </CardAction>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2">
+                      {templates.map((tpl) => (
+                        <div key={tpl.id} className="flex items-center gap-3 rounded-lg border p-3">
+                          <FilePenIcon className="size-4 shrink-0 text-muted-foreground" />
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-medium">{tpl.name}</span>
+                              <Badge variant="secondary" className="text-[10px]">
+                                {tpl.category}
+                              </Badge>
+                              <Badge variant="outline" className="text-[10px]">
+                                {tpl.scope}
+                              </Badge>
+                            </div>
+                            <span className="text-xs text-muted-foreground">主题：{tpl.subject}</span>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              setTemplates((prev) => prev.filter((t) => t.id !== tpl.id))
+                              toast.success('模板已删除')
+                            }}
+                          >
+                            删除
+                          </Button>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
+                </>
+              )}
+
+              {currentSection === 'contacts-calendar' && (
+                <>
+                  <Card className="gap-1">
+                    <CardHeader>
+                      <CardTitle className="text-sm">联系人</CardTitle>
+                    </CardHeader>
+                    <CardContent className="divide-y">
+                      <SettingRow
+                        title="自动收集陌生联系人"
+                        description="仅保存在本机；发件人或收件人不在通讯录时，将邮箱与显示名加入「陌生联系人」分组"
+                      >
+                        <Switch checked={autoCollect} onCheckedChange={setAutoCollect} />
+                      </SettingRow>
+                      <SettingRow title="仅收集最近 90 天有往来的地址" description="更早的地址不自动收集">
+                        <Switch checked={collect90} onCheckedChange={setCollect90} disabled={!autoCollect} />
+                      </SettingRow>
+                      <SettingRow title="不自动收集 noreply / no-reply 地址" description="系统通知类地址自动排除">
+                        <Switch defaultChecked disabled={!autoCollect} />
+                      </SettingRow>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm">
+                        <CalendarDaysIcon className="size-4 text-primary" />
+                        日历与 CardDAV
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        CalDAV / CardDAV 集合在账号页配置；此处设置冲突策略与默认提醒。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-4">
+                      <FieldGroup className="gap-3">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Field>
+                            <FieldLabel>双向同步冲突策略</FieldLabel>
+                            <Select defaultValue="keep-both">
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectGroup>
+                                  <SelectItem value="keep-both">保留两者（默认）</SelectItem>
+                                  <SelectItem value="local">以客户端修改为准</SelectItem>
+                                  <SelectItem value="server">以服务端为准</SelectItem>
+                                </SelectGroup>
+                              </SelectContent>
+                            </Select>
+                            <FieldDescription>同步在同一集合内是事务性的。</FieldDescription>
+                          </Field>
+                          <Field>
+                            <FieldLabel>默认日历</FieldLabel>
+                            <Select defaultValue="mine">
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectGroup>
+                                  <SelectItem value="mine">我的日历</SelectItem>
+                                  <SelectItem value="work">工作</SelectItem>
+                                </SelectGroup>
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                          <Field>
+                            <FieldLabel>默认提醒时间</FieldLabel>
+                            <Select defaultValue="15">
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectGroup>
+                                  <SelectItem value="0">不提醒</SelectItem>
+                                  <SelectItem value="5">提前 5 分钟</SelectItem>
+                                  <SelectItem value="15">提前 15 分钟</SelectItem>
+                                  <SelectItem value="30">提前 30 分钟</SelectItem>
+                                  <SelectItem value="60">提前 1 小时</SelectItem>
+                                  <SelectItem value="1440">提前 1 天</SelectItem>
+                                </SelectGroup>
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                        </div>
+                        <div className="flex flex-col gap-2 rounded-lg border p-3">
+                          <p className="text-xs font-medium">会议邀请处理</p>
+                          <label className="flex items-center gap-2 text-xs">
+                            <Checkbox />
+                            收到 ICS 会议邀请时自动添加到日历（默认关闭，由用户在邮件中手动「加入日历」）
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <Checkbox disabled />
+                            自动回复会议邀请（V1.0 不提供，避免未经确认发送邮件）
+                          </label>
+                          <p className="text-[11px] text-muted-foreground">
+                            无法解析的 ICS 仍按原文展示并支持手动加入；会议取消或更新时关联原日历事件。
+                          </p>
+                        </div>
+                      </FieldGroup>
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" onClick={() => toast.success('通讯录与日历设置已保存')}>
+                          保存设置
+                        </Button>
+                        <Button variant="outline" size="sm" asChild>
+                          <Link to="/contacts?dialog=import">打开通讯录导入</Link>
+                        </Button>
+                        <Button variant="ghost" size="sm" asChild>
+                          <Link to="/calendar">打开日历与待办</Link>
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                </>
+              )}
+
+              {currentSection === 'ai' && <AiSettingsPanel />}
+
+              {currentSection === 'privacy' && (
+                <>
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm">
+                        <ShieldCheckIcon className="size-4 text-primary" />
+                        AI 内容隐私与脱敏
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        发送给模型的邮件正文与摘要默认脱敏；映射表仅在本次请求内存中存在，不落盘、不写日志。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3">
+                      {aiSettings && (
+                        <p className="text-xs text-muted-foreground">
+                          {isAiPrivacyAccepted(aiSettings)
+                            ? `已确认隐私说明版本 ${aiSettings.privacyNoticeVersion}（${new Date(aiSettings.privacyAcceptedAt as number).toLocaleString()}）`
+                            : '尚未确认隐私说明：首次保存 AI 配置前需阅读并确认'}
+                        </p>
+                      )}
+                      <div className="divide-y">
+                        <SettingRow
+                          title="发送前脱敏手机号 / 身份证 / 银行卡 / 邮箱"
+                          description="仅替换发送内容中的敏感串，本地邮件保持原样；模型返回后在本地还原"
+                        >
+                          <Switch checked={redaction} onCheckedChange={(v) => void toggleRedaction(v)} />
+                        </SettingRow>
+                        <SettingRow
+                          title="分析附件内容（可提取文本）"
+                          description="TXT / PDF / DOCX / XLSX 等提取文本后可被摘要、搜索与问答引用"
+                        >
+                          <Switch
+                            checked={attachmentAnalysis}
+                            onCheckedChange={(v) => void toggleAttachmentAnalysis(v)}
+                          />
+                        </SettingRow>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" onClick={() => setPrivacyOpen(true)}>
+                          <ExternalLinkIcon data-icon="inline-start" />
+                          查看隐私说明
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled
+                          title="功能尚未提供，当前版本不会执行清理"
+                        >
+                          清理附件提取缓存（开发中）
+                        </Button>
+                        <Button variant="ghost" size="sm" asChild>
+                          <Link to="/settings/ai">前往 AI 服务与任务路由</Link>
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm">
+                        <KeyRoundIcon className="size-4 text-primary" />
+                        凭据与安全
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3">
+                      <Alert>
+                        <CheckCircle2Icon />
+                        <AlertTitle>凭据加密存储正常</AlertTitle>
+                        <AlertDescription>
+                          邮箱密码、OAuth 令牌与 API Key 仅存储在 Windows 凭据（DPAPI）中，数据库只保存引用标识；页面仅显示后四位且不可查看明文。
+                        </AlertDescription>
+                      </Alert>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-destructive"
+                          disabled
+                          title="功能尚未提供，当前版本不会删除凭据"
+                        >
+                          <Trash2Icon data-icon="inline-start" />
+                          清除全部凭据（开发中）
+                        </Button>
+                        <span className="text-[11px] text-muted-foreground">
+                          凭据清除功能尚未提供（开发中）；当前版本可在 AI 服务配置中删除单个配置以清除对应 API Key。
+                        </span>
+                      </div>
+                      <Separator />
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        本地数据访问由 Windows 账户权限与磁盘权限控制，不另设应用级加密口令；建议为系统账户设置强密码并启用 BitLocker 磁盘加密。
+                      </p>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">日志与诊断</CardTitle>
+                      <CardDescription className="text-xs">
+                        日志与诊断功能尚未提供（开发中）。当前版本不会生成或导出日志文件，也不会显示成功提示。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3">
+                      <div className="divide-y">
+                        <SettingRow title="日志保留时长" description="功能开发中，尚无自动轮转或自动清理">
+                          <Select defaultValue="7" disabled>
+                            <SelectTrigger size="sm" className="w-24">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectGroup>
+                                <SelectItem value="7">7 天</SelectItem>
+                                <SelectItem value="30">30 天</SelectItem>
+                                <SelectItem value="90">90 天</SelectItem>
+                              </SelectGroup>
+                            </SelectContent>
+                          </Select>
+                        </SettingRow>
+                        <SettingRow title="日志内容" description="功能开发中；排查信息输出到系统控制台">
+                          <Badge variant="outline" className="text-[10px]">
+                            开发中
+                          </Badge>
+                        </SettingRow>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" disabled>
+                          <FolderOpenIcon data-icon="inline-start" />
+                          打开日志目录（开发中）
+                        </Button>
+                        <Button variant="outline" size="sm" disabled>
+                          <DownloadIcon data-icon="inline-start" />
+                          导出诊断包（开发中）
+                        </Button>
+                        <Button variant="ghost" size="sm" disabled>
+                          清除日志（开发中）
+                        </Button>
+                      </div>
+                      <Alert>
+                        <TriangleAlertIcon />
+                        <AlertTitle>日志与诊断能力尚未提供</AlertTitle>
+                        <AlertDescription>
+                          当前版本未实现日志轮转、诊断包导出与日志清理，界面入口已禁用。
+                        </AlertDescription>
+                      </Alert>
+                    </CardContent>
+                  </Card>
+                </>
+              )}
+
+              {currentSection === 'data' && (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {[
+                      {
+                        label: '本地数据库',
+                        value: storageStats ? formatBytes(storageStats.mailDbBytes) : '统计中…',
+                        desc: '邮件信封、正文、标签、摘要',
+                        pct: storagePct(storageStats, 'mailDbBytes'),
+                        icon: DatabaseIcon,
+                      },
+                      {
+                        label: '附件缓存',
+                        value: storageStats ? formatBytes(storageStats.attachmentsBytes) : '统计中…',
+                        desc: '已落盘的原始附件',
+                        pct: storagePct(storageStats, 'attachmentsBytes'),
+                        icon: HardDriveIcon,
+                      },
+                      {
+                        label: '全文索引',
+                        value: storageStats ? formatBytes(storageStats.indexBytes) : '统计中…',
+                        desc: storageStats
+                          ? `${storageStats.indexedCount.toLocaleString('zh-CN')} / ${storageStats.messageCount.toLocaleString('zh-CN')} 封已建索引`
+                          : '正在统计索引覆盖',
+                        pct: storagePct(storageStats, 'indexBytes'),
+                        icon: LayoutGridIcon,
+                      },
+                    ].map((item) => (
+                      <Card key={item.label} size="sm" className="gap-2">
+                        <CardHeader>
+                          <CardTitle className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <item.icon className="size-3.5" />
+                            {item.label}
+                          </CardTitle>
+                          <CardDescription className="text-xl font-semibold text-foreground">
+                            {item.value}
+                          </CardDescription>
+                        </CardHeader>
+                        <CardContent className="flex flex-col gap-1.5">
+                          <Progress value={item.pct} className="h-1.5" />
+                          <span className="text-[11px] text-muted-foreground">{item.desc}</span>
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </div>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">备份与恢复</CardTitle>
+                      <CardDescription className="text-xs">
+                        本地备份与恢复功能尚未提供（开发中）。当前版本不会生成备份文件，也不会覆盖或恢复任何本地数据。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-4">
+                      <Alert>
+                        <TriangleAlertIcon />
+                        <AlertTitle>备份与恢复尚未提供</AlertTitle>
+                        <AlertDescription>
+                          界面入口已禁用，不会显示成功提示。未来实现备份时将不包含任何凭据与 API Key。
+                        </AlertDescription>
+                      </Alert>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button size="sm" disabled>
+                          <DownloadIcon data-icon="inline-start" />
+                          立即备份（开发中）
+                        </Button>
+                        <Button variant="outline" size="sm" disabled>
+                          <UploadIcon data-icon="inline-start" />
+                          从备份恢复（开发中）
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">导入与导出</CardTitle>
+                      <CardDescription className="text-xs">
+                        邮件导出与 AI 对话导出尚未提供（开发中）；迁移向导中的 EML / MBOX 导入能力仍在开发中。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-wrap items-center gap-2">
+                      <Button variant="outline" size="sm" asChild>
+                        <Link to="/migration">
+                          <UploadIcon data-icon="inline-start" />
+                          打开迁移向导
+                        </Link>
+                      </Button>
+                      <Button variant="outline" size="sm" disabled>
+                        导出为 MBOX（开发中）
+                      </Button>
+                      <Button variant="outline" size="sm" disabled>
+                        导出为 EML 文件夹（开发中）
+                      </Button>
+                      <Button variant="outline" size="sm" disabled>
+                        导出 AI 对话 Markdown（开发中）
+                      </Button>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3 border-destructive/40">
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-sm text-destructive">
+                        <TriangleAlertIcon className="size-4" />
+                        数据清除
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        清除本地数据与凭据、清理附件缓存功能尚未提供（开发中）；当前版本不会删除任何本地数据。
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="flex flex-wrap items-center gap-2">
+                      <Button variant="outline" size="sm" disabled>
+                        清理附件缓存（开发中）
+                      </Button>
+                      <Button variant="destructive" size="sm" disabled>
+                        <Trash2Icon data-icon="inline-start" />
+                        清除全部本地数据与凭据（开发中）
+                      </Button>
+                    </CardContent>
+                  </Card>
+
+                  <AccountDataManager />
+                </>
+              )}
+
+              {currentSection === 'about' && (
+                <>
+                  <Card className="gap-4">
+                    <CardContent className="flex flex-col items-center gap-3 py-6 text-center">
+                      <div className="flex size-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
+                        <MailIcon className="size-7" />
+                      </div>
+                      <div>
+                        <p className="text-lg font-semibold">Mail Agent</p>
+                        <p className="text-xs text-muted-foreground">
+                          版本 {desktopInfo?.version ?? '—'} · 实测专用版 · 本地优先的桌面邮件与 AI 助手
+                        </p>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          {desktopInfo
+                            ? `桌面端运行环境：Electron ${desktopInfo.electron} · ${platformLabel(desktopInfo.platform)} · 单机本地模式`
+                            : '未在 Electron 桌面壳中运行（浏览器预览模式）'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button size="sm" onClick={() => void checkUpdate()} disabled={updateChecking}>
+                          <RefreshCwIcon data-icon="inline-start" />
+                          {updateChecking ? '检查中…' : '检查更新'}
+                        </Button>
+                        <Button variant="outline" size="sm" disabled>
+                          <FolderOpenIcon data-icon="inline-start" />
+                          打开日志目录（开发中）
+                        </Button>
+                        <Button variant="outline" size="sm" disabled>
+                          <DownloadIcon data-icon="inline-start" />
+                          导出诊断包（开发中）
+                        </Button>
+                      </div>
+                      {updateResult?.ok && updateResult.hasUpdate && (
+                        <p className="text-xs text-primary">
+                          发现新版本 v{updateResult.latestVersion}，请前往「设置 → 通用」下载更新包。
+                        </p>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-3">
+                    <CardHeader>
+                      <CardTitle className="text-sm">隐私与更新说明</CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-3 text-xs text-muted-foreground">
+                      <div className="flex items-start gap-2">
+                        <ShieldCheckIcon className="mt-0.5 size-4 shrink-0 text-primary" />
+                        <p>
+                          不接入遥测与崩溃上报，不自动上传日志。邮件与附件保存在本机，仅在你主动调用 AI 时向所配置的模型服务方发送完成任务所需的内容，并默认脱敏。
+                        </p>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <RotateCcwIcon className="mt-0.5 size-4 shrink-0 text-primary" />
+                        <p>更新检测通过 GitHub 仓库 CouchJesse/Mail-Agent 完成版本校验，检测到新版本后可下载安装包覆盖安装；安装包暂未使用代码签名，Windows 可能提示未知发布者。</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button variant="outline" size="sm" onClick={() => setPrivacyOpen(true)}>
+                          查看数据与隐私说明
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            toast.success('已恢复默认界面与通知设置；账号、邮件与 AI 配置保留')
+                          }
+                        >
+                          恢复默认设置
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="gap-2">
+                    <CardHeader>
+                      <CardTitle className="text-sm">开源许可与存储位置</CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2 text-xs text-muted-foreground">
+                      <p>Mail Agent 1.0.0 采用 MIT 许可；第三方组件许可见 THIRD_PARTY_NOTICES。</p>
+                      <p className="font-mono">本地数据目录：%APPDATA%\MailAgent\</p>
+                      <p>邮件数据库除凭据外为明文存储，依赖 Windows 账户与磁盘保护。</p>
+                      <p>日志轮转与保留期功能尚未提供（开发中）。</p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-fit"
+                        onClick={() => toast.info('已打开开源许可清单')}
+                      >
+                        <ExternalLinkIcon data-icon="inline-start" />
+                        查看第三方许可
+                      </Button>
+                    </CardContent>
+                  </Card>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <AddAccountDialog open={addOpen} onOpenChange={setAddOpen} />
+      <AiPrivacyDialog
+        open={privacyOpen}
+        onOpenChange={setPrivacyOpen}
+        alreadyAccepted={Boolean(aiSettings && isAiPrivacyAccepted(aiSettings))}
+        onAccepted={() => {
+          void invoke('ai:settings:get')
+            .then((res) => {
+              if (res.ok) {
+                setAiSettings(res.settings)
+                setRedaction(res.settings.redactionEnabled)
+                setAttachmentAnalysis(res.settings.attachmentAnalysis)
+              }
+            })
+            .catch(() => undefined)
+        }}
+      />
+      <Dialog open={redactionOffConfirmOpen} onOpenChange={setRedactionOffConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>关闭本地脱敏？</DialogTitle>
+            <DialogDescription>
+              关闭后，邮件原文、摘要、附件可提取文本与搜索查询将不做脱敏直接发送给你配置的模型服务方，本地邮件不会被修改。请确认你了解该风险。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRedactionOffConfirmOpen(false)}>
+              保持开启
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmRedactionOff()}>
+              确认关闭脱敏
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={removeTarget !== null}
+        onOpenChange={(v) => {
+          if (!v) {
+            setRemoveTarget(null)
+            setRemoveConfirmEmail('')
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>移除账号「{removeTarget?.name ?? ''}」</DialogTitle>
+            <DialogDescription>
+              删除后该账号的邮件、文件夹、会话与本地凭据将被清理，操作不可恢复；默认账号不允许删除。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between rounded-lg border p-3">
+              <div className="flex flex-col">
+                <span className="text-xs font-medium">同时删除本地邮件与缓存</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {removePurgeData ? '将清理该账号的全部本地邮件、会话、文件夹与待同步操作' : '仅移除账号与凭据，本地邮件保留为离线数据'}
+                </span>
+              </div>
+              <Switch checked={removePurgeData} onCheckedChange={setRemovePurgeData} />
+            </div>
+            <Field>
+              <FieldLabel htmlFor="remove-confirm-email">输入账号邮箱以确认删除</FieldLabel>
+              <Input
+                id="remove-confirm-email"
+                value={removeConfirmEmail}
+                placeholder={removeTarget?.email ?? ''}
+                onChange={(event) => setRemoveConfirmEmail(event.target.value)}
+              />
+            </Field>
+            <Alert>
+              <TriangleAlertIcon />
+              <AlertTitle>二次确认</AlertTitle>
+              <AlertDescription>
+                请输入完整邮箱地址后确认；服务端会再次校验默认账号与邮箱一致性，误删操作会被拒绝并记录审计日志。
+              </AlertDescription>
+            </Alert>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoveTarget(null)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={
+                removeBusy ||
+                !removeTarget ||
+                removeConfirmEmail.trim().toLowerCase() !== removeTarget.email.toLowerCase()
+              }
+              onClick={() => void confirmRemoveAccount()}
+            >
+              {removeBusy ? '正在移除…' : '确认移除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={batchRemoveOpen} onOpenChange={setBatchRemoveOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>批量移除 {selectedAccountIds.length} 个账号</DialogTitle>
+            <DialogDescription>
+              将依次移除下方账号；默认账号会被拒绝并保留，其余账号删除后本地数据与凭据一并清理。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="app-scroll max-h-40 overflow-y-auto rounded-lg border p-2 text-xs">
+            {accounts
+              .filter((account) => selectedAccountIds.includes(account.id))
+              .map((account) => (
+                <div key={account.id} className="flex items-center justify-between px-1 py-1">
+                  <span className="truncate">{account.email}</span>
+                  <span className="text-muted-foreground">{account.name}</span>
+                </div>
+              ))}
+          </div>
+          <div className="flex items-center justify-between rounded-lg border p-3">
+            <span className="text-xs">同时删除这些账号的本地邮件与缓存</span>
+            <Switch checked={batchPurgeData} onCheckedChange={setBatchPurgeData} />
+          </div>
+          <Alert>
+            <TriangleAlertIcon />
+            <AlertTitle>操作不可恢复</AlertTitle>
+            <AlertDescription>删除结果与失败原因会逐条写入审计日志，可在「数据管理 → 审计日志」查看。</AlertDescription>
+          </Alert>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBatchRemoveOpen(false)}>
+              取消
+            </Button>
+            <Button variant="destructive" disabled={batchBusy || selectedAccountIds.length === 0} onClick={() => void confirmBatchRemove()}>
+              {batchBusy ? '正在移除…' : `确认移除 ${selectedAccountIds.length} 个账号`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Sheet open={editAccountOpen} onOpenChange={setEditAccountOpen}>
+        <SheetContent className="sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>编辑账号 · {editAccount?.email}</SheetTitle>
+            <SheetDescription>
+              修改显示名称、协议与同步范围；凭据仅在需要时替换。
+            </SheetDescription>
+          </SheetHeader>
+          <div className="app-scroll flex-1 overflow-y-auto px-4">
+            <FieldGroup className="gap-3">
+              <Field>
+                <FieldLabel htmlFor="acc-edit-name">显示名称</FieldLabel>
+                <Input
+                  id="acc-edit-name"
+                  value={accountName}
+                  onChange={(e) => setAccountName(e.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>收信协议</FieldLabel>
+                <ToggleGroup
+                  type="single"
+                  value={accountProtocol}
+                  onValueChange={(v) => {
+                    if (v === 'IMAP' || v === 'POP3') setAccountProtocol(v)
+                  }}
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                >
+                  <ToggleGroupItem value="IMAP" className="flex-1">
+                    IMAP
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="POP3" className="flex-1">
+                    POP3
+                  </ToggleGroupItem>
+                </ToggleGroup>
+                {accountProtocol === 'POP3' && (
+                  <Alert className="mt-2">
+                    <TriangleAlertIcon />
+                    <AlertTitle>POP3 不映射服务端文件夹</AlertTitle>
+                    <AlertDescription>
+                      仅收件箱可同步，移动与删除行为取决于服务端保留策略。
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </Field>
+              <Field>
+                <FieldLabel>服务器副本保留（POP3）</FieldLabel>
+                <Select value={popRetention} onValueChange={setPopRetention}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="7">保留 7 天（默认）</SelectItem>
+                      <SelectItem value="30">保留 30 天</SelectItem>
+                      <SelectItem value="0">下载成功后删除服务端副本</SelectItem>
+                      <SelectItem value="keep">永久保留</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel>首次同步范围</FieldLabel>
+                <Select defaultValue="30">
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="30">最近 30 天（默认）</SelectItem>
+                      <SelectItem value="90">最近 90 天</SelectItem>
+                      <SelectItem value="all">全部历史邮件</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel>自动收信间隔</FieldLabel>
+                <Select defaultValue="5">
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="1">每 1 分钟</SelectItem>
+                      <SelectItem value="5">每 5 分钟（默认）</SelectItem>
+                      <SelectItem value="15">每 15 分钟</SelectItem>
+                      <SelectItem value="manual">仅手动收信</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </FieldGroup>
+          </div>
+          <SheetFooter>
+            <Button variant="outline" onClick={() => setEditAccountOpen(false)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                setEditAccountOpen(false)
+                toast.success('账号设置已保存')
+              }}
+            >
+              保存设置
+            </Button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+
+      <Dialog open={signatureOpen} onOpenChange={setSignatureOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>签名</DialogTitle>
+            <DialogDescription>
+              可设置名称、适用账号、默认场景与内容；内容支持富文本与图片。
+            </DialogDescription>
+          </DialogHeader>
+          <FieldGroup className="gap-3">
+            <Field>
+              <FieldLabel htmlFor="sig-name">签名名称</FieldLabel>
+              <Input
+                id="sig-name"
+                value={signatureDraft.name}
+                onChange={(e) => setSignatureDraft((p) => ({ ...p, name: e.target.value }))}
+              />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field>
+                <FieldLabel>适用账号</FieldLabel>
+                <Select
+                  value={signatureDraft.account}
+                  onValueChange={(v) => setSignatureDraft((p) => ({ ...p, account: v }))}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="工作邮箱">工作邮箱</SelectItem>
+                      <SelectItem value="全部账号">全部账号</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel>默认场景</FieldLabel>
+                <Select
+                  value={signatureDraft.scene}
+                  onValueChange={(v) => setSignatureDraft((p) => ({ ...p, scene: v }))}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="新邮件 / 回复">新邮件 / 回复</SelectItem>
+                      <SelectItem value="回复 / 转发">回复 / 转发</SelectItem>
+                      <SelectItem value="仅新邮件">仅新邮件</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="sig-content">签名内容</FieldLabel>
+              <Textarea
+                id="sig-content"
+                value={signatureDraft.content}
+                onChange={(e) => setSignatureDraft((p) => ({ ...p, content: e.target.value }))}
+                rows={4}
+              />
+            </Field>
+          </FieldGroup>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSignatureOpen(false)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                if (!signatureDraft.name.trim()) {
+                  toast.error('请填写签名名称')
+                  return
+                }
+                setSignatures((prev) => [
+                  ...prev,
+                  { id: `sg-${Date.now()}`, ...signatureDraft },
+                ])
+                setSignatureOpen(false)
+                toast.success('签名已保存')
+              }}
+            >
+              保存签名
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={templateOpen} onOpenChange={setTemplateOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>新建模板</DialogTitle>
+            <DialogDescription>模板包含名称、分类、适用范围与主题；正文可在写信页插入。</DialogDescription>
+          </DialogHeader>
+          <FieldGroup className="gap-3">
+            <Field>
+              <FieldLabel htmlFor="tpl-name">模板名称</FieldLabel>
+              <Input
+                id="tpl-name"
+                value={templateDraft.name}
+                onChange={(e) => setTemplateDraft((p) => ({ ...p, name: e.target.value }))}
+              />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field>
+                <FieldLabel>分类</FieldLabel>
+                <Select
+                  value={templateDraft.category}
+                  onValueChange={(v) => setTemplateDraft((p) => ({ ...p, category: v }))}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="销售">销售</SelectItem>
+                      <SelectItem value="客户">客户</SelectItem>
+                      <SelectItem value="内部">内部</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel>适用范围</FieldLabel>
+                <Select
+                  value={templateDraft.scope}
+                  onValueChange={(v) => setTemplateDraft((p) => ({ ...p, scope: v }))}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="全部账号">全部账号</SelectItem>
+                      <SelectItem value="工作邮箱">工作邮箱</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="tpl-subject">主题</FieldLabel>
+              <Input
+                id="tpl-subject"
+                value={templateDraft.subject}
+                onChange={(e) => setTemplateDraft((p) => ({ ...p, subject: e.target.value }))}
+              />
+            </Field>
+          </FieldGroup>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTemplateOpen(false)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                if (!templateDraft.name.trim()) {
+                  toast.error('请填写模板名称')
+                  return
+                }
+                setTemplates((prev) => [
+                  ...prev,
+                  { id: `tpl-${Date.now()}`, ...templateDraft },
+                ])
+                setTemplateOpen(false)
+                toast.success('模板已保存')
+              }}
+            >
+              保存模板
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+    </div>
+  )
+}

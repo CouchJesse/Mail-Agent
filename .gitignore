@@ -1,0 +1,41 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+
+# Dependencies / build outputs
+node_modules
+dist
+out
+screenshots
+.screenshots
+dist-ssr
+coverage
+.vitest
+test-results
+playwright-report
+*.tsbuildinfo
+*.local
+
+# Environment files (keep a documented example only)
+.env
+.env.*
+!.env.example
+
+# Local packaging / release artifacts (large binaries and generated manifests)
+release/
+release-win/
+builder-debug.yml
+builder-effective-config.yaml
+*.blockmap
+
+# Real-mailbox verification evidence is kept locally and must be sanitized
+# before it can be committed. See doc/test/test_delivery-verification.md.
+doc/test/evidence-*/
+doc/test/test_delivery-verification.md
+
+# OS / editor
+.idea
+.DS_Store
+.vscode/*
+!.vscode/extensions.json

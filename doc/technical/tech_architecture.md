@@ -3,10 +3,10 @@
 ## 文档信息
 
 - 状态：草稿
-- 版本：2026.12.22
+- 版本：2026.12.25
 - 负责人：待指定
 - 创建日期：2026-12-22
-- 最近更新：2026-12-22
+- 最近更新：2026-12-25
 - 评审人：未指定
 
 ## 变更记录
@@ -16,6 +16,11 @@
 | 2026-12-22 | 初稿：给出 V1.0 的技术选型、分层架构、数据模型、核心模块实现要点、安全实现、测试与里程碑，与 `product_prd.md` 第 7、8、11、12 章对应 | 待指定 |
 | 2026-12-22 | 按评审意见修订：平台范围收敛为 Windows 首发、后续仅 macOS/Linux 桌面端；明确 MIT 开源与自用试用定位；新增面向 Agent 的结构化数据模型、QueryService 数据访问层、语义索引与附件文本解析；补充思考开关与深度的参数映射、流式解析与存储；补充语义搜索、主动洞察与试用反馈的数据结构 | 待指定 |
 | 2026-12-22 | 按评审确认定稿：确认采用 Electron + TypeScript + React + SQLite（FTS5）技术栈；删除候选方案对比、未采用技术栈及备选替代方案相关描述，选型与风险章节只保留当前方案的依据、约束与应对措施 | 待指定 |
+| 2026-12-24 | 回填右键菜单与删除实现：5.10 补充三类右键菜单的定位与可用性推导、删除链路（确认/撤销/永久删除/快捷键降级）、`Dialog`/`Sheet` 仅保留进入动画的原因、标签视图与智能视图排除回收站的过滤策略；5.11 增补 `mail:folderAction`、`mail:label`、`mail:print` 契约并修正 `mail:applyAction`、`mail:listMessages` 参数描述 | 待指定 |
+| 2026-12-25 | 回填 .eml 文件打开与分发优化：5.10 补充文件关联注册、启动入参解析、单实例转发、`eml:open` 推送与 `eml:current` 兜底拉取、`EmlPreviewDialog` 只读展示；5.11 增补 `eml:current` 请求与 `eml:open` 事件；补充渲染层依赖下沉 `devDependencies` 后的打包边界（asar 仅含主进程运行时依赖） | 待指定 |
+| 2026-12-25 | 回填未读数一致性与云端写回实现（对应 163 邮箱计数/同步异常修复）：5.2 补充服务端 `STATUS UNSEEN` 作为未读基准、陈旧未读标记纠正、`pending_ops` 在同步前回写云端、目录计数重算与渲染层轻量刷新；5.11 更新 `mail:listFolders`、`mail:applyAction`、`mail:folderAction`、`accounts:sync` 的行为说明 | 待指定 |
+| 2026-12-25 | 回填“操作后同步不生效”修复：5.2.1 补充操作驱动的防抖回写调度、队列准入校验与失败分级（永久失败/网络失败）、同步日志落盘与 `sync:warning` 告警通道 | 待指定 |
+| 2026-12-25 | 新增 5.2.2 账号移除与账号数据管理：审计表 `account_audit_logs`、物理删除与默认账号保护、关联数据动态清理、数据查询统计口径与白名单排序、编辑/批量更新字段白名单、CSV 导出与审计追溯、错误码约定 | 待指定 |
 
 ---
 
@@ -404,6 +409,27 @@ erDiagram
 - 重试与退避：同步任务失败按 5s、30s、2m、5m、15m 退避；认证失败（IMAP `AUTHENTICATIONFAILED`、Graph 401 且刷新失败）不重试并转 `auth_failed`；网络类错误累计 5 次转 `offline` 并提示。同步取消通过 `AbortController` 断开连接并保存已处理位置。
 - 并发与锁：同一账号同一时刻一个连接；对话与规则触发的写操作与同步通过账号级互斥队列串行化，避免 UID 状态竞争；数据库事务获取写锁最多等待 5 秒，超时进入重试。
 
+#### 5.2.1 未读数一致性与云端写回（实现约定）
+
+- 未读基准：文件夹未读数以服务端 `STATUS (MESSAGES UNSEEN)` 为权威值写入 `folders.unread_count`；服务商不支持 `STATUS` 或调用失败时回退本地统计 `SUM(CASE WHEN flags.seen = 0 OR NULL THEN 1 ELSE 0 END)`。`ImapAdapter.openFolder` 在打开目录后附带读取 `unseen`（失败返回 `null`，不阻断同步）。
+- 陈旧标记纠正：本地未读邮件数与服务端 `UNSEEN` 不一致时，批量取本地未读邮件的 UID 执行 `UID FETCH (FLAGS)`，把“本地未读但服务端已读”的邮件纠正为已读（只减不增，不会凭空生成未读）；纠正条数记入 `FolderSyncResult.reconciled`。该机制覆盖“在手机端/网页端读过、本地仍显示未读”的场景，也是 163 收件箱未读数长期不变的原因所在。
+- 云端写回：客户端标记已读/星标/移动/删除时，先写本地并入 `pending_ops` 队列，随后在每次 `accounts:sync` 开始时先执行 `flush`（`STORE +\Seen`/`-\Seen`、`STORE \Flagged`、`MOVE`），再拉取服务端状态，保证“本地已读不会被云端旧状态覆盖”。认证或网络失败时队列保留，按退避重试；`ImapAdapter` 提供 `markSeen/markFlagged/moveMessage/deleteMessage`，删除统一走“移入已删除目录”，不做直接 `EXPUNGE`。
+- 目录计数缓存：`folders.total_count/unread_count` 由统一的 `recountFolderCounts` 在每次本地邮件或目录写操作后重算（标记已读/未读、移动、复制、删除、永久删除、撤销、清空目录、全部标记已读、发信写已发送），不再只在发信与同步路径更新。
+- 渲染层刷新：`mail:listFolders` 仍按本地邮件实时统计返回 `unreadCount/totalCount`，因此界面数字与列表始终一致；单封邮件自动已读等轻量操作通过 `refreshFolderCounts()` 只重拉目录 DTO 并就地覆盖计数，不触发整页加载态。演示（mock）模式的目录计数一律由邮件数组推导（`recountMockFolders`），不再使用静态字面量。
+- 操作驱动回写：客户端写操作成功后由 `PendingOpsSyncTrigger` 按账号防抖（默认 1.5 秒）合并调度一次后台回写，只建立单账号连接执行 `pending_ops` flush，不做全量同步；同一账号在窗口内的连续操作只触发一次，避免每次点击都建连。
+- 队列准入与失败分级：入队前用 `canSyncToServer` 校验消息 `uid` 与源目录 `remote_path`（移动/删除按**本地迁移前**的归属判定），无服务端身份的邮件只本地生效、不入队；执行期把"服务端已无该邮件/目录、UID 失效"归为永久失败（`error_category='invalid_target'`），不再退避空转，网络类失败保留 `pending` 并按指数退避重试，每次同步前通过 `retryNetworkFailures` 给网络失败一次重新入队机会，永久失败不重置。
+- 可观测性与告警：同步链路写 `%APPDATA%\MailAgent\logs\sync-YYYYMMDD.log`（按天分文件、保留 7 天、凭据键脱敏、写失败不影响主流程）；出现永久失败或回写通道异常时，主进程通过 `sync:warning` 事件推送 `flush_error` / `ops_failed` 告警，渲染层以 toast 提示并刷新账号状态，避免"本地已生效但云端未同步"无感知。
+
+#### 5.2.2 账号移除与账号数据管理
+
+- 数据模型：迁移 `0014_account_management` 新增 `account_audit_logs`（`account_id`、`account_email` 快照、`action`、`detail_json`、`actor`、`result`、`error_message`、`created_at`），并在 `created_at`、`(action, created_at)` 建索引；审计随数据库长期保留，账号删除后仍可按邮箱快照追溯。
+- 删除语义：物理删除（非软删除）。默认账号（`is_default = 1`）不允许删除，作为"当前使用账号"的等价物；单个删除要求 `confirmEmail` 与账号邮箱一致，批量删除要求 `confirmCount` 与 `accountIds` 数量一致。校验通过后在单个事务内清理关联数据并删除账号行，事务外删除 `secret_ref` 对应凭据，最后写入审计（成功与失败都写，审计写失败不回滚主操作）。
+- 关联数据清理：按"表存在 + 具有 `account_id` 列"动态发现并删除，覆盖 `messages`、`message_threads`、`folders`、`outbox`、`pop3_uids`、`pending_ops`、`labels`、`rules`、`attachments` 等，返回每表清理条数写入审计明细，避免后续新增账号维度表时遗漏。
+- 数据管理查询：`accounts:data` 以账号为主表，用相关子查询统计邮件数、未读数（`flags.seen` 为 0 或缺失）、会话数、文件夹数与占用字节；筛选支持关键字（邮箱/显示名）、协议、状态、启用状态，排序仅接受白名单列（`email`、`created_at`、`message_count`、`unread_count`、`last_sync_at`），分页上限 100，避免拼接注入与全表扫描。
+- 编辑与批量更新：仅允许修改 `displayName`、`color`、`enabled`、`isDefault` 四个非敏感字段（邮箱、协议、凭据仍走 `accounts:save`）；将某账号设为默认时在同一事务内清除其它账号的默认标记，保证全局唯一。每次更新记录 before/after 明细。
+- 导出与审计查询：`accounts:export` 生成带 BOM 的 CSV（13 列，含统计口径），导出动作本身写审计；`accounts:audit` 支持按账号、动作筛选与分页，动作枚举为 `delete`、`batch_delete`、`update`、`batch_update`、`export`。
+- 权限与错误码：本地客户端无角色体系，由主进程承担权限校验（默认账号保护、确认一致性、字段白名单、查询白名单），统一返回 `FORBIDDEN`（默认账号/越权）、`VALIDATION_ERROR`（参数与确认不一致）、`NOT_FOUND`（账号不存在）、`CONFLICT`（事务或数据库异常）、`INTERNAL_ERROR`（未预期异常）。
+
 ### 5.3 发信队列
 
 - 状态机与 PRD 9.1 一致，队列表复用 `outbox`（或 `messages` 中 `folder_id = outbox 虚拟文件夹` + `send_state` 字段）：`outbox(id, account_id, draft_json, attachments_json, state, attempts, next_attempt_at, last_error, smtp_message_id, created_at)`。
@@ -477,6 +503,14 @@ erDiagram
 - 思考过程渲染：`agent:thinking_delta` 增量写入独立的 `reasoning` 缓冲，以折叠面板展示"思考中 · 已思考 Ns"，结束后折叠并保留"思考过程"入口与耗时/token；正文与思考互不串联渲染；用户展开查看时不做额外网络请求。摘要与报告卡片复用同一折叠组件。
 - 洞察与反馈：消息与报告末尾渲染"建议与洞察"卡片（优先级、依据、引用、操作按钮与有用/无用标记）；"反馈"入口在设置与托盘菜单提供，提交走 `feedback:submit` 只写入本地。
 - CSP：`default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'`，渲染进程不直接发起 AI 请求。
+- 右键菜单：`FolderContextMenu`（目录树）、`MessageContextMenu`（单封/多封）、`MailListContextMenu`（列表空白区）统一基于 `AnchoredContextMenu`（fixed 定位 + Radix `DropdownMenu`，`side=right`、`align=start`、`collisionPadding=8`）渲染；可用性由 `getFolderMenuPermissions` 与 `getMessageMenuState` 依据目录角色、选中数量、账号一致性推导，禁用项不隐藏；行级 `contextmenu` 预处理 `preventDefault + stopPropagation`，空白区菜单因此不会与行菜单叠加；菜单关闭依赖 Radix 外部点击或 `Esc`，不注册全局监听。
+- 删除链路：`MailListPane`（行菜单 / `Delete` / 工具栏）、`ReadingPane`（阅读区按钮）统一派发到 `MailPage` 的 `requestDelete`，由当前目录角色决定行为：非"已删除"目录走 `delete`（move 到 trash）+ 8 秒「撤销」（`restore`）；"已删除"目录走 `purge` 二次确认且不提供撤销；`Shift+Delete` 在非"已删除"目录被降级为 `delete`。批量执行逐条调用 `mail:applyAction`，成功后调用 `loadMailbox()` 并递增 `refreshTick` 刷新列表与计数，失败按成功数聚合为全成功/部分失败/全失败三档提示；部分失败仅对已成功 ID 提供撤销并清理勾选。
+- 弹层层动画：`Dialog` / `Sheet` 只保留进入动画，不使用 `data-closed` 退场动画。Radix `Presence` 依赖 `animationend` 卸载，退场动画未推进时遮罩会残留并拦截点击，因此关闭即卸载。
+- 列表视图过滤：`matchesFolderKey` / `selectVisibleMessages` 在标签视图、智能视图与标签映射目录中排除 `trash` 目录邮件；主进程 `mail:listMessages` 在带 `label` 或非 `all` 智能视图查询时追加 `m.folder_id NOT IN (SELECT id FROM folders WHERE role = 'trash')`，保证删除后列表即时移除。
+- 文件关联与外部打开：安装包通过 `electron-builder` 的 `fileAssociations` 注册 `.eml`（ProgId `MailAgent.EML`，按用户写入 `HKCU\Software\Classes`，无需管理员权限），卸载时由 `build/installer.nsh` 的 `customUnInstall` 在"默认值仍指向本应用"时删除关联、移除 `OpenWithProgids` 登记并用 `DeleteRegKey /ifempty` 清理空键。
+- 启动入参与单实例：主进程从 `process.argv` 提取首个存在的 `.eml` 路径（跳过开关参数、去除引号），交给 `readEmlPayload` 用 `mailparser` 解析（50 MB 上限、正文截断标记）；`requestSingleInstanceLock` 失败即退出，`second-instance` 事件中优先转发 `.eml` 路径再到 mailto，既有窗口被还原并聚焦；窗口未就绪时先暂存，`loadApp` 完成后投递。
+- 外部邮件展示：主进程通过 `eml:open` 推送载荷，渲染层 `EmlPreviewDialog` 只读渲染（HTML 经 `sanitizeMailHtml` 清理），并在挂载时调用 `eml:current` 拉取一次，覆盖"推送早于订阅"的启动竞态；外部邮件不入库、不参与搜索与同步。
+- 打包边界：渲染层依赖（React、Radix、Tiptap、Recharts、Zustand、Lucide 等）全部下沉 `devDependencies`，由 Vite 打包进 `out/renderer`；`app.asar` 仅保留主进程与 worker 的运行时依赖（better-sqlite3、imapflow、mailparser、nodemailer、mammoth、pdf-parse、read-excel-file、@azure/msal-node、zod），asar 条目由 18,596 降至 4,048。
 
 ### 5.11 IPC 契约（节选）
 
@@ -486,9 +520,14 @@ erDiagram
 |------|------|------------|
 | `accounts:list` / `accounts:save` / `accounts:test` | 邀请 | 账号 DTO；测试返回校验结果分类 |
 | `accounts:oauthStart` | 邀请 | 返回授权 URL 与状态，结果事件 `accounts:oauthResult` |
-| `mail:listMessages` | 邀请 | 查询条件与分页，返回行与总数 |
+| `mail:listMessages` | 邀请 | 查询条件与分页，返回行与总数；带 `label` 或非 `all` 智能视图时排除 `role='trash'` 目录邮件 |
 | `mail:getThread` / `mail:fetchBody` | 邀请 | 会话 DTO；正文拉取结果 |
-| `mail:applyAction` | 邀请 | 操作类型、邮件 ID 列表，返回成功/失败统计 |
+| `mail:applyAction` | 邀请 | `messageId`、`action`（`seen`/`flagged`/`move`/`copy`/`delete`/`purge`/`restore`）、`value`、`folderId`，返回 `opId`、`affected` |
+| `mail:folderAction` | 邀请 | 目录 `create`/`rename`/`delete`/`empty`/`markSeen`，返回目录 DTO |
+| `mail:label` | 邀请 | `messageIds`、`labelName`、可选 `value`（false 为移除），返回 `{ updated, failed }` |
+| `mail:print` | 邀请 | 主题、发件人、收件人、时间文案与 `html`/`text` 正文，返回 `{ printed }`；主进程以隐藏窗口加载 A4 页面并调用 `webContents.print` |
+| `eml:current` | 邀请 | 无参；返回待展示的 `.eml` 载荷（读取后清空），用于渲染层挂载后兜底拉取 |
+| `eml:open`（事件） | 主进程 → 渲染 | 推送解析后的 `.eml` 载荷：文件路径、主题、收发件人、时间、`text`/`html` 与 `truncated` 标记 |
 | `send:queue` / `send:retry` / `send:cancel` | 邀请 | 草稿 DTO 等 |
 | `search:query` / `search:semantic` | 邀请 | 结构化条件或自然语言查询，返回分页结果、命中原因、意图解析与降级标记 |
 | `ai:providers:*` / `ai:test` / `ai:usage` | 邀请 | 配置 CRUD（不返回明文 Key，含思考能力与全局思考设置）、测试与探测结果、汇总（含思考 token） |
@@ -795,6 +834,7 @@ scripts/                构建、打包、测试数据生成
 | 单元测试 | 规则条件求值、主题归一化与会话归并、错误分类映射、脱敏与还原、引用校验、JSON 修复、状态机转换、思考 profile 映射与不支持降级、语义搜索回退、QueryService 范围下推与字段白名单、附件文本截断与哈希、洞察统计一致性 | Vitest，覆盖边界与异常分支 |
 | 集成测试 | IMAP/SMTP/POP3 收发、Graph Mock、CalDAV/CardDAV Mock、FTS 检索、迁移导入、备份恢复、附件文本提取、语义搜索意图解析、变更日志与索引增量、洞察采纳流转 | GreenMail 或 `docker-mailserver` 本地服务；MSW 或本地 Mock Graph/Microsoft 授权；Mock OpenAI SSE 服务可编排返回延迟、429、错误 JSON、`reasoning_content` 与思考参数 400 降级 |
 | 端到端 | 添加账号 → 收信 → 阅读 → 回复 → AI 摘要与起草 → 语义搜索 → 思考折叠展示 → Agent 确认执行 → 洞察采纳 → 报告导出 → 反馈导出 | Playwright Electron；覆盖 PRD 第 13 章验收用例 |
+| 邮件操作与删除 | 右键菜单可用性推导、删除二次确认与撤销、回收站内永久删除、`Shift+Delete` 降级、批量部分失败统计、标签与智能视图排除回收站、打印契约 | 组件与页面用例见 `doc/test/test_mail-actions-cases.md`；IPC 层由 `tests/unit/mailContextMenuService.test.ts`、`tests/unit/ipcHandlers.test.ts` 覆盖 |
 | 兼容性矩阵 | QQ、163、126、Gmail、腾讯企业邮、网易企业邮、阿里企业邮、Outlook/M365 各自收发与文件夹映射；多家 OpenAI 兼容服务的思考参数与流式字段 | 真实账号实测记录表，进 M1/M4 出口标准 |
 | 性能 | 1 万与 20 万封数据的启动、列表、搜索、同步耗时；10 万封下 Agent 工具查询 ≤ 300ms；语义搜索解析与缓存 | 生成器造数 + 计时脚本 + 基准用例 |
 | 安全与开源 | 凭据不出现在日志/备份/诊断包与仓库；恶意 HTML 清理；webPreferences 与 CSP；反馈导出不含正文；依赖许可证与 MIT 兼容；示例数据与占位 Key 检查 | 单测 + 安全自查清单 + 密钥/许可证扫描 |

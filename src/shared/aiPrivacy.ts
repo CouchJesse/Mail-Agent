@@ -1,0 +1,73 @@
+export const AI_PRIVACY_NOTICE_VERSION = '2026.12.23-r2'
+
+export interface AiPrivacySection {
+  id: string
+  title: string
+  body: string
+}
+
+export interface AiRedactionExample {
+  label: string
+  raw: string
+  placeholder: string
+}
+
+export interface AiPrivacyNotice {
+  version: string
+  updatedAt: string
+  title: string
+  summary: string
+  sections: AiPrivacySection[]
+  outboundScope: string
+  redactionExamples: AiRedactionExample[]
+}
+
+export const AI_PRIVACY_NOTICE: AiPrivacyNotice = {
+  version: AI_PRIVACY_NOTICE_VERSION,
+  updatedAt: '2026-12-23',
+  title: '数据与隐私说明',
+  summary: '首次启用 AI 前需阅读并确认；之后可随时从「AI 服务」或「隐私与安全」回看。',
+  outboundScope:
+    'AI 请求仅发送至你在「AI 服务与任务路由」中配置的模型服务方 Base URL（如 OpenAI、DeepSeek 或自建/本地网关），不向其他第三方地址发送数据，也不发送邮箱账号、密码、OAuth 令牌或 API Key。',
+  redactionExamples: [
+    { label: '手机号', raw: '13800138000', placeholder: '【手机号_1】' },
+    { label: '身份证', raw: '110101199001011234', placeholder: '【身份证_1】' },
+    { label: '银行卡', raw: '6222020200112233445', placeholder: '【银行卡_1】' },
+    { label: '邮箱', raw: 'name@example.com', placeholder: '【邮箱_1】' },
+  ],
+  sections: [
+    {
+      id: 'local',
+      title: '1. 数据存放位置与内容',
+      body: '邮件、附件缓存、AI 摘要、标签、全文与向量索引保存在本机 %APPDATA%/MailAgent 目录下的 SQLite 数据库与缓存文件中。邮箱密码、OAuth 令牌与 API Key 仅加密保存在 Windows 凭据保护区域（DPAPI）中，数据库只保存引用标识与后四位。除凭据外，本地邮件正文、主题、地址与索引当前以明文形式存储，依赖 Windows 账户权限与磁盘保护（建议为系统账户设置强密码并启用 BitLocker 等磁盘加密）。当前版本尚未提供运行日志自动轮转与保留期清理、诊断包导出、本地备份与恢复能力，界面相关入口已标注为开发中且不会显示成功结果。',
+    },
+    {
+      id: 'outbound',
+      title: '2. 调用 AI 时发送的内容与接收方',
+      body: '发起摘要、起草、标签、语义搜索、Agent 对话、洞察、事件聚合或报告等任务时，仅将完成任务所需的邮件正文、主题、发件人、摘要、工具结果、可提取附件文本或查询文本发送给你在「AI 服务与任务路由」中配置的模型服务方（例如 DeepSeek、OpenAI 或自建/本地网关）。出站地址范围仅限于你配置的 Base URL；不会发送邮箱账号凭据、本地路径或未授权的其他数据。',
+    },
+    {
+      id: 'redaction',
+      title: '3. 本地脱敏的作用与边界',
+      body: '本地脱敏默认开启：发送前将正文、主题、发件人、摘要、附件文本、Agent 工具结果、语义搜索候选与查询、洞察及聚合/报告提示词中的手机号、身份证号、银行卡号与邮箱地址替换为占位标记（如 13800138000 → 【手机号_1】），模型返回后在本地还原；映射表仅在本次请求内存中存在，不落盘、不写日志。脱敏只作用于发送给模型的内容，不修改本地邮件。开启「仅脱敏附件文本」后仅对可提取附件文本脱敏，正文、主题、发件人、查询等其他内容不会脱敏；关闭脱敏前需二次确认风险；关闭后邮件原文将发送给所配置的模型服务方。',
+    },
+    {
+      id: 'deletion',
+      title: '4. 数据删除方式',
+      body: '当前版本已实现的数据清理包括：关闭「分析附件内容」后会立即清理已缓存的附件提取文本并删除对应全文索引；删除 AI 服务配置时会同步清除对应的本地 API Key 凭据引用。清除全部本地数据与凭据、清理全部凭据、日志清理、备份与诊断包导出等一键式能力尚未提供（界面入口已禁用并标注开发中），不会执行删除也不会显示成功提示。如需彻底清除本地数据，可退出应用后手动删除 %APPDATA%/MailAgent 目录（操作不可恢复）。',
+    },
+  ],
+}
+
+export interface AiPrivacyAcceptanceState {
+  privacyAcceptedAt: number | null
+  privacyNoticeVersion: string | null
+}
+
+export function isAiPrivacyAccepted(state: AiPrivacyAcceptanceState): boolean {
+  return state.privacyAcceptedAt !== null && state.privacyNoticeVersion === AI_PRIVACY_NOTICE_VERSION
+}
+
+export function aiPrivacyNoticeText(): string {
+  return [AI_PRIVACY_NOTICE.outboundScope, ...AI_PRIVACY_NOTICE.sections.map((section) => section.body)].join('\n')
+}

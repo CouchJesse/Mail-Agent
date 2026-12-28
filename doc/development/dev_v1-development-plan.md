@@ -3,10 +3,10 @@
 ## 文档信息
 
 - 状态：草稿
-- 版本：2026.12.23
+- 版本：2026.12.25
 - 负责人：待指定
 - 创建日期：2026-12-22
-- 最近更新：2026-12-23
+- 最近更新：2026-12-25
 - 评审人：未指定
 
 ## 变更记录
@@ -63,8 +63,11 @@
 | 2026-12-22 | P6 Task 1 完成：新增迁移 `0010_p6_rules`（`rules`/`rule_hits` 及唯一索引）与 `p6Contracts` 规则类型；实现 `RuleEngine` 纯函数（字段/操作符、全部/任一、账号范围、名称/数量/互斥条件校验）与 `RuleService`（CRUD、排序、启停、动作执行复用 `MailOpsService`、失败动作跳过、`stop_processing`/AI 跳过策略、命中记录 1000 条/90 天清理、`previewExisting`、`runExisting` 分批/进度/取消且同规则同邮件不重复命中）；`ruleEngine.test.ts` 8 条通过、typecheck 通过 | 待指定 |
 | 2026-12-22 | P6 展开：将 §9 的 12 条清单展开为 Task 1–12 逐步骤任务（TDD 先失败测试→最小实现→验证→提交），新增迁移规划 `0010_p6_rules`、`0011_p6_contacts`、`0012_p6_calendar`、`0014_p6_saved_searches`、`0015_p6_feedback`；明确规则引擎/命中记录、通讯录 vCard/CSV、日历 RRULE/ICS、待办与 AI 提取、EML/MBOX 流式迁移、高级与服务端搜索、备份恢复/数据清除、设置其余分组、反馈日志诊断、开源整理与发布自查 | 待指定 |
 | 2026-12-22 | P5 Task 12 完成：`uiStore` 槽位保存邮件选中/滚动/多选与 Agent 会话/滚动/草稿，`AppShell` 对 `/mail`、`/agent` 双主界面同时挂载并保持状态，`TopBar` 在 mock 保持原型红点、真实模式按未读完成会话显示完成红点并切换清除；`MailListPane` 支持恢复/记录列表滚动与勾选工具栏“问 Agent”（≤20 封，超限禁用并提示），`ReadingPane` 单封带入与 `MailPage` 多选带入引用路由，`AgentPage`/`AgentPageLive` 读取 `cite/cites` 展示引用卡片并对无效/已删除引用降级不可打开，`agentStore` 同步草稿、会话与后台完成红点；`agentTasks.test.ts` 扩展为 19 条（15 个办公任务脚本 + 越权/大范围/未配置 AI 降级/中断后重生成）；全量验证 `npm test` 407 通过 1 跳过、typecheck/lint/build 通过、`desktop:capture` 8 张 0 错误且 `03-agent.png`/`06-aggregation.png` 无回归 | 待指定 |
+| 2026-12-24 | 回填邮件操作与删除闭环实现：新增目录树/邮件列表/列表空白区三类右键菜单与列表快捷键；删除改为二次确认 + 8 秒撤销，已删除目录内删除转永久删除，`Shift+Delete` 在非回收站降级为普通删除；阅读区删除接入真实链路；新增 `mail:label`、`mail:print` 通道与 `webContents.print` 打印；标签视图、智能视图与 `mail:listMessages` 排除回收站邮件；`Dialog`/`Sheet` 关闭改为即时卸载以修复遮罩残留；同步更新 `product_prd.md`、`tech_architecture.md`、新增 `tech_ipc-contracts.md` 与 `test_mail-actions-cases.md`；验证 typecheck、560 条单测通过（1 跳过）、lint 与 build 通过 | 待指定 |
+| 2026-12-25 | 回填 .eml 文件关联与外部打开实现：安装包注册 `.eml`（ProgId `MailAgent.EML`，卸载清理无残留）；主进程解析启动参数、单实例转发与失败提示；新增 `eml:open` 推送与 `eml:current` 兜底拉取通道及只读预览对话框；渲染层依赖下沉 `devDependencies`，asar 条目 18,596 → 4,048；同步更新 `product_prd.md`、`tech_architecture.md`、`tech_ipc-contracts.md`、`test_mail-actions-cases.md`、`deploy_windows-installation.md`；验证 typecheck、565 条单测通过（1 跳过）、lint、构建与安装→双击→卸载全流程 | 待指定 |
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
 
 **Goal:** 按 PRD P0 范围交付 Windows 桌面邮件客户端 Mail Agent V1.0（传统收发 + AI Agent 双主界面），通过 M1–M4 四个里程碑的出口标准。
 
@@ -72,7 +75,7 @@
 
 **Tech Stack:** 渲染层以 UI 原型为准：Electron 45、Vite 8、TypeScript 7、React 19、Tailwind CSS 4、shadcn/ui（radix-ui）、lucide-react、react-router-dom（HashRouter）、react-resizable-panels、recharts、sonner、cmdk、Geist 字体、oxlint；主进程与数据层：Node 24、TypeScript、better-sqlite3（WAL + FTS5 trigram）、imapflow、nodemailer、mailparser、@node-pop3/pop3、@azure/msal-node、tsdav、ical.js、vcf、openai、pdf-parse、mammoth、xlsx、dompurify、pino；原型中以模拟实现占位的两处能力在正式实现中补齐：TipTap 作为真实的写信富文本内核、TanStack Virtual 作为列表虚拟滚动；测试：Vitest、Playwright（Electron 模式）、Docker mailserver、Mock OpenAI。
 
-**依据文档：** [product_prd.md](../product/product_prd.md)（版本 2026.12.22）、[tech_architecture.md](../technical/tech_architecture.md)（版本 2026.12.22）、UI 设计基线 `proto/mail-agent-ui`（已完成，含 66 个界面/状态与 8 张基准截图）。需求以 PRD 为准，接口与表结构以技术方案为工程参考，界面结构与视觉以 UI 原型为准；三者不一致时按 §0.1 的差异处理表执行。
+**依据文档：** [product_prd.md](../product/product_prd.md)（版本 2026.12.24）、[tech_architecture.md](../technical/tech_architecture.md)（版本 2026.12.24）、UI 设计基线 `proto/mail-agent-ui`（已完成，含 66 个界面/状态与 8 张基准截图）。需求以 PRD 为准，接口与表结构以技术方案为准（邮件域具体契约见 [tech_ipc-contracts.md](../technical/tech_ipc-contracts.md)），界面结构与视觉以 UI 原型为准；三者不一致时按 §0.1 的差异处理表执行。
 
 ---
 

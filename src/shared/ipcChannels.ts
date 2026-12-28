@@ -1,0 +1,36 @@
+export const IPC_CHANNELS = [
+  'accounts:list', 'accounts:save', 'accounts:test', 'accounts:sync', 'accounts:oauthStart',
+  'accounts:delete', 'accounts:batchDelete', 'accounts:update', 'accounts:batchUpdate',
+  'accounts:data', 'accounts:export', 'accounts:audit',
+  'mail:listMessages', 'mail:listFolders', 'mail:folderAction', 'mail:getThread', 'mail:fetchBody', 'mail:applyAction',
+  'mail:label',
+  'mail:print',
+  'eml:current',
+  'send:queue', 'send:retry', 'send:cancel', 'send:confirm', 'outbox:list',
+  'drafts:save', 'drafts:list', 'drafts:delete',
+  'search:query', 'search:semantic',
+  'ai:test', 'ai:usage', 'ai:usage:export',
+  'ai:providers:list', 'ai:providers:save', 'ai:providers:delete', 'ai:providers:test', 'ai:providers:models',
+  'ai:routes:get', 'ai:routes:set',
+  'ai:settings:get', 'ai:settings:set',
+  'agent:sessions', 'agent:session:get', 'agent:session:update', 'agent:session:delete', 'agent:sessions:clear',
+  'agent:send', 'agent:stop', 'agent:confirmAction', 'agent:action:retry',
+  'insights:list', 'insights:action',
+  'aggregate:query', 'aggregate:export',
+  'aggregate:topic:create', 'aggregate:topic:rename', 'aggregate:topic:delete', 'aggregate:topic:merge', 'aggregate:topic:move',
+  'reports:list', 'reports:get', 'reports:generate', 'reports:delete', 'reports:export',
+  'rules:list', 'rules:save', 'rules:delete', 'rules:reorder', 'rules:previewRun', 'rules:runExisting', 'rules:runCancel',
+  'rules:hits', 'rules:clearHits', 'rules:clearSamples',
+  'contacts:list', 'contacts:save', 'contacts:delete', 'contacts:groups:save', 'contacts:groups:delete',
+  'contacts:importPreview', 'contacts:import', 'contacts:export',
+  'calendar:list', 'calendar:save', 'calendar:delete', 'calendar:ranges', 'calendar:events:save', 'calendar:events:delete',
+  'calendar:icsPreview', 'calendar:icsApply', 'calendar:reminders',
+  'settings:get', 'settings:set',
+  'app:notify', 'app:openExternal',
+  'app:storage:stats',
+  'app:update:check', 'app:update:download', 'app:update:openDownloaded',
+] as const
+export type IpcChannel = (typeof IPC_CHANNELS)[number]
+
+export const IPC_EVENT_CHANNELS = ['agent:event', 'rules:event', 'eml:open', 'sync:warning'] as const
+export type IpcEventChannel = (typeof IPC_EVENT_CHANNELS)[number]

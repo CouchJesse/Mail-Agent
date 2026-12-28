@@ -1,0 +1,574 @@
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  nativeImage,
+  Notification,
+  ipcMain,
+  net,
+  protocol,
+  safeStorage,
+  session,
+  shell,
+  Tray,
+} from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type Database from 'better-sqlite3'
+import {
+  APP_HOST,
+  APP_SCHEME,
+  DEFAULT_CLOSE_TO_TRAY,
+  TRAY_CONFIRMED_SETTING_KEY,
+  buildWindowOptions,
+  formatNewMailNotification,
+  mailtoToComposeHash,
+  resolveCloseAction,
+  trayConfirmedFromSetting,
+} from './windowOptions'
+import { DB_FILE_NAME } from '../shared/app'
+import type { EmlOpenPayload, PrintEmailRequest, PrintEmailResponse } from '../shared/ipcContracts'
+import { findEmlArgument, readEmlPayload } from './emlFile'
+import { createIpcSenderGuard, isAllowedRendererUrl } from './ipc/senderGuard'
+import { createFileSyncLog } from './services/sync/SyncLog'
+import { closeDatabase } from './db/lifecycle'
+import { withSecurityHeaders } from './protocolSecurity'
+
+const APP_NAME = 'Mail Agent'
+const devServerUrl = process.env.VITE_DEV_SERVER_URL ?? ''
+const ROOT_DIR = path.resolve(__dirname, '..', '..')
+const DIST_DIR = path.join(ROOT_DIR, 'dist')
+const PRELOAD = path.join(__dirname, '..', 'preload', 'index.cjs')
+
+export interface ConsoleError { message: string }
+
+/** 截图等开发辅助能力通过独立入口注入，生产主入口不包含相关逻辑 */
+export interface CaptureHooks {
+  prepareWindow(win: BrowserWindow): void
+  run(win: BrowserWindow, consoleErrors: ConsoleError[]): Promise<void>
+  onStartupError(message: string, error: unknown): void
+}
+
+let captureHooks: CaptureHooks | null = null
+let mainWindow: BrowserWindow | null = null
+const validateIpcSender = createIpcSenderGuard({
+  getMainWindow: () => mainWindow,
+  devServerUrl,
+})
+let tray: Tray | null = null
+let isQuitting = false
+let trayConfirmed = false
+let pendingMailtoHash: string | null = null
+let localDb: Database.Database | null = null
+let localDbClosed = false
+
+function readSettingFlag(key: string): boolean {
+  if (!localDb) return false
+  try {
+    const row = localDb.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(key) as
+      | { value_json?: string }
+      | undefined
+    if (!row?.value_json) return false
+    return trayConfirmedFromSetting(JSON.parse(row.value_json))
+  } catch {
+    return false
+  }
+}
+
+function writeSettingFlag(key: string, value: boolean): void {
+  if (!localDb) return
+  try {
+    localDb
+      .prepare(
+        'INSERT INTO app_settings(key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json',
+      )
+      .run(key, JSON.stringify(value))
+  } catch {
+    // 数据库不可用时仅保留内存状态
+  }
+}
+
+function showMainWindow(win?: BrowserWindow | null): void {
+  const target = win ?? mainWindow ?? BrowserWindow.getAllWindows()[0]
+  if (!target) return
+  if (target.isMinimized()) target.restore()
+  target.show()
+  target.focus()
+}
+
+function openComposeHash(hash: string): void {
+  const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+  if (!win) {
+    pendingMailtoHash = hash
+    return
+  }
+  showMainWindow(win)
+  const apply = () => {
+    win.webContents
+      .executeJavaScript(`window.location.hash = ${JSON.stringify(hash)}; true`)
+      .catch(() => undefined)
+  }
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', apply)
+  else apply()
+}
+
+function handleExternalUrl(url: string): void {
+  const hash = mailtoToComposeHash(url)
+  if (hash) openComposeHash(hash)
+}
+
+function notifyNewMail(input: { count?: number; from?: string; subject?: string }): void {
+  if (captureHooks || !Notification.isSupported()) return
+  const copy = formatNewMailNotification(input)
+  const notification = new Notification({ title: copy.title, body: copy.body })
+  notification.on('click', () => showMainWindow())
+  notification.show()
+}
+
+function setupTray(): void {
+  if (captureHooks || tray) return
+  let image = nativeImage.createFromPath(path.join(DIST_DIR, 'favicon.svg'))
+  if (image.isEmpty()) image = nativeImage.createEmpty()
+  tray = new Tray(image)
+  tray.setToolTip(APP_NAME)
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '打开 Mail Agent', click: () => showMainWindow() },
+      { type: 'separator' },
+      {
+        label: '退出',
+        click: () => {
+          isQuitting = true
+          app.quit()
+        },
+      },
+    ]),
+  )
+  tray.on('click', () => showMainWindow())
+  tray.on('double-click', () => showMainWindow())
+}
+
+// 通过 .eml 文件关联唤起时，窗口尚未就绪的路径先暂存，加载完成后再投递
+let pendingEmlPath: string | null = null
+// 最近一次打开的 .eml 内容，供渲染层挂载后主动拉取，避免丢失早于监听的推送
+let activeEmlPayload: EmlOpenPayload | null = null
+
+async function openEmlFile(filePath: string): Promise<void> {
+  const win = mainWindow
+  if (!win) {
+    pendingEmlPath = filePath
+    return
+  }
+  try {
+    const payload = await readEmlPayload(filePath)
+    activeEmlPayload = payload
+    console.info(`[eml] 已加载外部邮件：${filePath}`)
+    showMainWindow()
+    if (win.isMinimized()) win.restore()
+    win.webContents.send('eml:open', payload)
+    win.focus()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error('[eml] 打开邮件文件失败：', message)
+    dialog.showErrorBox('无法打开邮件文件', `${filePath}\n\n${message}`)
+  }
+}
+
+function flushPendingEml(): void {
+  const filePath = pendingEmlPath
+  if (!filePath) return
+  pendingEmlPath = null
+  void openEmlFile(filePath)
+}
+
+export function startDesktopApp(capture?: CaptureHooks): void {
+captureHooks = capture ?? null
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+])
+
+app.setName(APP_NAME)
+app.setPath('userData', path.join(app.getPath('appData'), 'MailAgent'))
+
+if (!captureHooks) {
+  const gotLock = app.requestSingleInstanceLock()
+  if (!gotLock) {
+    app.quit()
+  } else {
+    app.on('second-instance', (_event, argv) => {
+      showMainWindow()
+      // 文件关联双击会以第二实例启动，需把 .eml 路径转交给已运行的窗口
+      const emlPath = findEmlArgument(argv)
+      if (emlPath) {
+        void openEmlFile(emlPath)
+        return
+      }
+      const mailtoArg = argv.find((arg) => /^mailto:/i.test(arg))
+      if (mailtoArg) handleExternalUrl(mailtoArg)
+    })
+  }
+}
+
+function registerAppProtocol(): void {
+  protocol.handle(APP_SCHEME, async (request) => {
+    try {
+      const url = new URL(request.url)
+      if (url.host !== APP_HOST) return withSecurityHeaders(new Response('Not Found', { status: 404 }))
+      let pathname = decodeURIComponent(url.pathname)
+      if (!pathname || pathname === '/') pathname = '/index.html'
+      if (pathname.includes('\0')) return withSecurityHeaders(new Response('Forbidden', { status: 403 }))
+      const filePath = path.normalize(path.join(DIST_DIR, pathname))
+      if (filePath !== DIST_DIR && !filePath.startsWith(DIST_DIR + path.sep)) {
+        return withSecurityHeaders(new Response('Forbidden', { status: 403 }))
+      }
+      const response = await net.fetch(pathToFileURL(filePath).toString())
+      return withSecurityHeaders(response)
+    } catch {
+      return withSecurityHeaders(new Response('Not Found', { status: 404 }))
+    }
+  })
+}
+
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    ...buildWindowOptions(PRELOAD),
+    useContentSize: true,
+  })
+  captureHooks?.prepareWindow(win)
+  mainWindow = win
+
+  win.on('close', (event) => {
+    if (isQuitting || captureHooks) return
+    const action = resolveCloseAction({
+      closeToTray: DEFAULT_CLOSE_TO_TRAY,
+      confirmed: trayConfirmed,
+    })
+    if (action === 'minimize-to-tray') {
+      event.preventDefault()
+      win.hide()
+      return
+    }
+    if (action === 'confirm-close-to-tray') {
+      event.preventDefault()
+      const choice = dialog.showMessageBoxSync(win, {
+        type: 'question',
+        buttons: ['最小化到托盘', '退出 Mail Agent', '取消'],
+        defaultId: 0,
+        cancelId: 2,
+        title: '关闭 Mail Agent',
+        message: '关闭窗口时希望如何处理？',
+        detail:
+          '选择最小化到托盘后，Mail Agent 会继续在后台收信；可在托盘菜单中退出。此选择会被记住。',
+      })
+      if (choice === 0) {
+        trayConfirmed = true
+        writeSettingFlag(TRAY_CONFIRMED_SETTING_KEY, true)
+        win.hide()
+      } else if (choice === 1) {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  })
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
+
+  win.once('ready-to-show', () => {
+    win.show()
+    if (captureHooks) win.focus()
+  })
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  win.webContents.on('will-navigate', (event, url) => {
+    const allowed = isAllowedRendererUrl(url, devServerUrl)
+    if (!allowed) {
+      event.preventDefault()
+    }
+  })
+
+  return win
+}
+
+async function loadApp(win: BrowserWindow): Promise<void> {
+  if (devServerUrl) {
+    await win.loadURL(devServerUrl)
+  } else {
+    await win.loadURL(`${APP_SCHEME}://${APP_HOST}/index.html`)
+  }
+}
+
+function trackConsoleErrors(win: BrowserWindow, consoleErrors: ConsoleError[]): void {
+  win.webContents.on('console-message', (details: unknown) => {
+    const record = (details && typeof details === 'object' ? details : {}) as { level?: unknown; message?: unknown }
+    const level = record.level
+    const message = record.message
+    if (level === 'error' || level === 3) {
+      consoleErrors.push({ message: String(message) })
+      console.error(`[renderer:error] ${message}`)
+    }
+  })
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[renderer] 进程退出：${details.reason}`)
+  })
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function buildPrintHtml(request: PrintEmailRequest): string {
+  const meta: Array<[string, string | undefined]> = [
+    ['发件人', request.from],
+    ['收件人', request.to],
+    ['时间', request.dateText],
+  ]
+  const metaRows = meta
+    .filter(([, value]) => Boolean(value))
+    .map(([label, value]) => `<div><span class="label">${label}：</span>${escapeHtml(value as string)}</div>`)
+    .join('')
+  const body = request.html?.trim()
+    ? `<div class="mail-body">${request.html}</div>`
+    : `<pre class="mail-text">${escapeHtml(request.text ?? '')}</pre>`
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(request.subject)}</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm; }
+  body { margin: 0; color: #1a1a1a; font: 13px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  h1 { margin: 0 0 8px; font-size: 19px; line-height: 1.35; font-weight: 600; word-break: break-word; }
+  .meta { color: #555; font-size: 12px; }
+  .meta .label { color: #888; }
+  hr { margin: 12px 0 16px; border: none; border-top: 1px solid #dcdcdc; }
+  .mail-body { word-break: break-word; }
+  .mail-body img { max-width: 100%; height: auto; }
+  .mail-body table { max-width: 100%; border-collapse: collapse; }
+  .mail-body td, .mail-body th { border: 1px solid #ddd; padding: 4px 6px; }
+  .mail-text { margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
+  a { color: #1a5fb4; text-decoration: none; }
+</style>
+</head>
+<body>
+<h1>${escapeHtml(request.subject)}</h1>
+<div class="meta">${metaRows}</div>
+<hr>
+${body}
+</body>
+</html>`
+}
+
+// 在隐藏窗口中渲染邮件 HTML 后调用 webContents.print；取消打印时 printed 为 false
+async function printEmail(request: PrintEmailRequest): Promise<PrintEmailResponse> {
+  const filePath = path.join(
+    app.getPath('temp'),
+    `mail-agent-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`,
+  )
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      javascript: false,
+      spellcheck: false,
+    },
+  })
+  try {
+    await fs.promises.writeFile(filePath, buildPrintHtml(request), 'utf8')
+    await win.loadFile(filePath)
+    const printed = await new Promise<boolean>((resolve) => {
+      win.webContents.print({ silent: false, printBackground: true }, (success) => resolve(success))
+    })
+    return { printed }
+  } catch (error) {
+    console.error('[print] 打印邮件失败：', error instanceof Error ? error.message : String(error))
+    return { printed: false }
+  } finally {
+    if (!win.isDestroyed()) win.destroy()
+    await fs.promises.rm(filePath, { force: true }).catch(() => undefined)
+  }
+}
+
+async function setupIpc(): Promise<void> {
+  const [
+    { openDatabase },
+    { registerHandlers },
+    { VaultService },
+    { createDefaultConnectivityTester },
+    updateService,
+  ] = await Promise.all([
+    import('./db'),
+    import('./ipc/registerHandlers'),
+    import('./security/vault'),
+    import('./connectivityFactory'),
+    import('./services/update/updateService'),
+  ])
+  const dbPath = path.join(app.getPath('userData'), DB_FILE_NAME)
+  const updatesDir = path.join(app.getPath('userData'), 'updates')
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+  const db = openDatabase(dbPath)
+  localDb = db
+  trayConfirmed = readSettingFlag(TRAY_CONFIRMED_SETTING_KEY)
+  const crypto = {
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (plain: string) => safeStorage.encryptString(plain),
+    decrypt: (cipher: Buffer) => safeStorage.decryptString(cipher),
+  }
+  registerHandlers(db, {
+    ipcMain,
+    validateSender: validateIpcSender,
+    openExternal: (url) => shell.openExternal(url),
+    vault: new VaultService(db, crypto),
+    connectivity: createDefaultConnectivityTester(),
+    checkForUpdates: () => updateService.checkForUpdates({ currentVersion: app.getVersion() }),
+    // 渲染层挂载后拉取待展示的 .eml，覆盖“推送早于订阅”的启动竞态
+    takePendingEml: () => {
+      const payload = activeEmlPayload
+      activeEmlPayload = null
+      return payload
+    },
+    downloadUpdate: (request) => updateService.downloadUpdateAsset({ request, targetDir: updatesDir }),
+    openDownloadedUpdate: async (filePath) => {
+      if (!updateService.isSafeDownloadedUpdatePath(filePath, updatesDir)) {
+        return { ok: false, error: '安装包路径不合法' }
+      }
+      if (!fs.existsSync(filePath)) return { ok: false, error: '更新包文件不存在' }
+      const error = await shell.openPath(filePath)
+      return error ? { ok: false, error } : { ok: true }
+    },
+    notify: notifyNewMail,
+    printEmail,
+    // 发件箱调度：定时推进 scheduled/retry_wait，并复位崩溃后滞留的 sending
+    outboxScheduler: {},
+    emitAgentEvent: (event) => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      if (win && !win.isDestroyed()) win.webContents.send('agent:event', event)
+    },
+    emitRulesEvent: (event) => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      if (win && !win.isDestroyed()) win.webContents.send('rules:event', event)
+    },
+    // 同步链路日志落盘到用户数据目录，便于排查“操作后不同步”类问题
+    syncLog: createFileSyncLog(path.join(app.getPath('userData'), 'logs')),
+    emitSyncWarning: (event) => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      if (win && !win.isDestroyed()) win.webContents.send('sync:warning', event)
+    },
+  })
+}
+
+function shutdownLocalDb(): void {
+  if (!localDb || localDbClosed) return
+  localDbClosed = true
+  const db = localDb
+  localDb = null
+  try {
+    closeDatabase(db)
+  } catch (error) {
+    console.error('[shutdown] 关闭本地数据库失败：', error instanceof Error ? error.message : String(error))
+  }
+}
+
+function failStartup(message: string, error: unknown): void {
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  console.error(`[startup] ${message}：`, detail)
+  shutdownLocalDb()
+  if (captureHooks) {
+    captureHooks.onStartupError(message, error)
+    app.exit(1)
+    return
+  }
+  dialog.showErrorBox(
+    'Mail Agent 启动失败',
+    `${message}，应用无法安全启动。\n\n请检查本地数据目录权限或重新安装后再试。`,
+  )
+  app.exit(1)
+}
+
+app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null)
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  if (!captureHooks && app.isPackaged) app.setAsDefaultProtocolClient('mailto')
+
+  ipcMain.handle('app:get-info', (event) => {
+    if (!validateIpcSender(event)) throw new Error('Untrusted IPC sender')
+    return {
+      name: APP_NAME,
+      version: app.getVersion(),
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      platform: process.platform,
+      isDesktop: true,
+    }
+  })
+
+  // 本地数据库/Vault/IPC 初始化失败时 fail-closed，避免以“看似可用但保护缺失”的状态进入主界面
+  try {
+    await setupIpc()
+  } catch (error) {
+    failStartup('本地数据服务初始化失败', error)
+    return
+  }
+
+  if (!devServerUrl) registerAppProtocol()
+
+  const consoleErrors: ConsoleError[] = []
+  const win = createWindow()
+  setupTray()
+  trackConsoleErrors(win, consoleErrors)
+
+  try {
+    await loadApp(win)
+    const initialEml = findEmlArgument(process.argv)
+    if (initialEml) {
+      pendingEmlPath = initialEml
+      flushPendingEml()
+    }
+    const initialMailto = process.argv.find((arg) => /^mailto:/i.test(arg))
+    if (initialMailto) {
+      const hash = mailtoToComposeHash(initialMailto)
+      if (hash) openComposeHash(hash)
+    } else if (pendingMailtoHash) {
+      openComposeHash(pendingMailtoHash)
+    }
+    pendingMailtoHash = null
+    if (captureHooks) {
+      await captureHooks.run(win, consoleErrors)
+      app.quit()
+    }
+  } catch (error) {
+    console.error('[startup] 启动失败：', error)
+    if (captureHooks) {
+      captureHooks.onStartupError('应用加载失败', error)
+      app.exit(1)
+    }
+  }
+})
+
+app.on('before-quit', () => {
+  isQuitting = true
+  shutdownLocalDb()
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    const win = createWindow()
+    loadApp(win).catch((error) => console.error('[startup] 启动失败：', error))
+  }
+})
+}
