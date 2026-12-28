@@ -86,7 +86,6 @@ export function AddAccountDialog({
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [remember, setRemember] = useState(true)
   const [manual, setManual] = useState(false)
   const [protocol, setProtocol] = useState<'IMAP' | 'POP3'>('IMAP')
   const [imapHost, setImapHost] = useState('imap.qq.com')
@@ -108,6 +107,9 @@ export function AddAccountDialog({
   const [davUser, setDavUser] = useState('')
   const [davPass, setDavPass] = useState('')
   const [davDiscovered, setDavDiscovered] = useState(false)
+
+  // 任何邮箱/密码/服务器/协议/加密方式变化都必须重新测试连接，避免用旧验证结果保存错误配置。
+  const invalidateVerification = () => setVerify('idle')
   const [davLoading, setDavLoading] = useState(false)
   const timerRef = useRef<number | null>(null)
 
@@ -409,7 +411,10 @@ export function AddAccountDialog({
                     id="acc-email"
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value)
+                      invalidateVerification()
+                    }}
                     placeholder={expandAddressHint(preset.addressHint, 'name') || 'name@example.com'}
                     aria-invalid={email.length > 0 && !email.includes('@')}
                   />
@@ -428,7 +433,10 @@ export function AddAccountDialog({
                       id="acc-password"
                       type={showPassword ? 'text' : 'password'}
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
+                      onChange={(e) => {
+                        setPassword(e.target.value)
+                        invalidateVerification()
+                      }}
                       placeholder="输入密码或客户端授权码"
                     />
                     <InputGroupAddon align="inline-end">
@@ -447,16 +455,9 @@ export function AddAccountDialog({
                       : '手动配置：请填写下方收信与发信服务器。'}
                   </FieldDescription>
                 </Field>
-                <Field orientation="horizontal">
-                  <Checkbox
-                    id="acc-remember"
-                    checked={remember}
-                    onCheckedChange={(v) => setRemember(v === true)}
-                  />
-                  <FieldLabel htmlFor="acc-remember">
-                    记住密码（加密保存在 Windows 凭据中）
-                  </FieldLabel>
-                </Field>
+                <FieldDescription>
+                  密码 / 授权码将使用 Windows 系统凭据加密保存（DPAPI），不会以明文写入邮件数据库。
+                </FieldDescription>
               </FieldGroup>
 
               <div className="flex flex-col gap-3">
@@ -478,7 +479,10 @@ export function AddAccountDialog({
                     type="single"
                     value={protocol}
                     onValueChange={(v) => {
-                      if (v === 'IMAP' || v === 'POP3') setProtocol(v)
+                      if (v === 'IMAP' || v === 'POP3') {
+                        setProtocol(v)
+                        invalidateVerification()
+                      }
                     }}
                     variant="outline"
                     size="sm"
@@ -498,7 +502,10 @@ export function AddAccountDialog({
                     id="imap-host"
                     value={imapHost}
                     disabled={!manual}
-                    onChange={(e) => setImapHost(e.target.value)}
+                    onChange={(e) => {
+                      setImapHost(e.target.value)
+                      invalidateVerification()
+                    }}
                   />
                 </Field>
                 <div className="grid grid-cols-2 gap-2">
@@ -508,12 +515,22 @@ export function AddAccountDialog({
                       id="imap-port"
                       value={imapPort}
                       disabled={!manual}
-                      onChange={(e) => setImapPort(e.target.value)}
+                      onChange={(e) => {
+                        setImapPort(e.target.value)
+                        invalidateVerification()
+                      }}
                     />
                   </Field>
                   <Field>
                     <FieldLabel>加密方式</FieldLabel>
-                    <Select value={imapEnc} onValueChange={setImapEnc} disabled={!manual}>
+                    <Select
+                      value={imapEnc}
+                      onValueChange={(value) => {
+                        setImapEnc(value)
+                        invalidateVerification()
+                      }}
+                      disabled={!manual}
+                    >
                       <SelectTrigger className="w-full">
                         <SelectValue />
                       </SelectTrigger>
@@ -533,7 +550,10 @@ export function AddAccountDialog({
                       id="smtp-host"
                       value={smtpHost}
                       disabled={!manual}
-                      onChange={(e) => setSmtpHost(e.target.value)}
+                      onChange={(e) => {
+                        setSmtpHost(e.target.value)
+                        invalidateVerification()
+                      }}
                     />
                   </Field>
                   <Field>
@@ -542,13 +562,23 @@ export function AddAccountDialog({
                       id="smtp-port"
                       value={smtpPort}
                       disabled={!manual}
-                      onChange={(e) => setSmtpPort(e.target.value)}
+                      onChange={(e) => {
+                        setSmtpPort(e.target.value)
+                        invalidateVerification()
+                      }}
                     />
                   </Field>
                 </div>
                 <Field>
                   <FieldLabel>发信加密</FieldLabel>
-                  <Select value={smtpEnc} onValueChange={setSmtpEnc} disabled={!manual}>
+                  <Select
+                    value={smtpEnc}
+                    onValueChange={(value) => {
+                      setSmtpEnc(value)
+                      invalidateVerification()
+                    }}
+                    disabled={!manual}
+                  >
                     <SelectTrigger className="w-full">
                       <SelectValue />
                     </SelectTrigger>
@@ -586,12 +616,7 @@ export function AddAccountDialog({
               </CollapsibleTrigger>
               <CollapsibleContent className="pt-3">
                 <FieldGroup className="gap-3">
-                  <Field orientation="horizontal">
-                    <Checkbox id="pop3-only" defaultChecked />
-                    <FieldLabel htmlFor="pop3-only">
-                      仅同步收件箱（POP3 不映射服务端文件夹）
-                    </FieldLabel>
-                  </Field>
+                  <FieldDescription>POP3 仅同步收件箱，不映射服务端文件夹。</FieldDescription>
                   <Field>
                     <FieldLabel>服务器副本保留</FieldLabel>
                     <Select

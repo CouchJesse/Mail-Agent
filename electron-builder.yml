@@ -51,7 +51,7 @@ win:
       arch:
         - x64
   icon: build/icon.ico
-  artifactName: Mail-Agent-Setup-${version}-trial-20261223.${ext}
+  artifactName: Mail-Agent-Setup-${version}.${ext}
   requestedExecutionLevel: asInvoker
 nsis:
   oneClick: false

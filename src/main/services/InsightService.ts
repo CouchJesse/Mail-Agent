@@ -19,6 +19,7 @@ import { createOutboundRedaction } from './ai/outboundRedaction'
 import { buildScopeSql, checkIdsInScope } from './data-access/ScopeGuard'
 import type { QueryService } from './data-access/QueryService'
 import type { AgentActionService } from './agent/AgentActionService'
+import type { RuleService } from './rules/RuleService'
 
 export class InsightError extends Error {
   readonly code: 'NOT_FOUND' | 'NOT_AVAILABLE' | 'VALIDATION_ERROR'
@@ -34,6 +35,7 @@ export interface InsightServiceOptions {
   now?: () => number
   providers?: ProviderService
   actions?: AgentActionService
+  rules?: RuleService
   draft?: {
     generateReply(input: { threadId: string }): Promise<Record<string, unknown>>
   }
@@ -165,6 +167,7 @@ export class InsightService {
   private readonly now: () => number
   private readonly providers?: ProviderService
   private readonly actions?: AgentActionService
+  private readonly rules?: RuleService
   private readonly draft?: InsightServiceOptions['draft']
 
   constructor(db: Database.Database, query: QueryService, options: InsightServiceOptions = {}) {
@@ -173,6 +176,7 @@ export class InsightService {
     this.now = options.now ?? Date.now
     this.providers = options.providers
     this.actions = options.actions
+    this.rules = options.rules
     this.draft = options.draft
   }
 
@@ -344,20 +348,39 @@ export class InsightService {
         return { insight: updated, action: input.action }
       }
       case 'rule_draft': {
-        const updated = this.updateStatus(insight.id, 'accepted')
+        if (!this.rules) throw new InsightError('NOT_AVAILABLE', '当前未启用规则服务')
         const messageId = insight.citations[0]?.messageId ?? null
         let sender = insight.citations[0]?.from ?? insight.title
         if (messageId) {
           const card = this.safeCards([messageId], { messageIds: [messageId] })[0]
           if (card) sender = card.from.email || card.from.name || sender
         }
+        let created
+        try {
+          created = this.rules.create({
+            name: `跟进：${insight.title.slice(0, 20)}`,
+            accountId: null,
+            enabled: false,
+            matchMode: 'all',
+            conditions: [{ field: 'from', operator: 'contains', value: sender }],
+            actions: [{ type: 'apply_label', value: '待跟进' }],
+            stopProcessing: false,
+          })
+        } catch (error) {
+          throw new InsightError('VALIDATION_ERROR', error instanceof Error ? error.message : '创建规则草稿失败')
+        }
+        const updated = this.updateStatus(insight.id, 'accepted')
         return {
           insight: updated,
           action: 'rule_draft',
           ruleDraft: {
-            name: `跟进：${insight.title.slice(0, 20)}`,
-            conditions: [{ field: 'from', operator: 'contains', value: sender }],
-            actions: [{ type: 'apply_label', value: '待跟进' }],
+            name: created.name,
+            conditions: created.conditions.map((condition) => ({
+              field: condition.field,
+              operator: condition.operator,
+              value: String(condition.value),
+            })),
+            actions: created.actions.map((action) => ({ type: action.type, value: action.value ?? '' })),
             enabled: false,
           },
         }
@@ -398,11 +421,23 @@ export class InsightService {
           scope: messageId ? { messageIds: [messageId] } : { messageIds: [] },
         })
         let actionProposal: AgentActionDto = proposed
+        let todo: { id: string; title: string } | undefined
         if (input.confirm === true) {
           actionProposal = this.actions.confirm(proposed.id)
+          const title = proposed.target.todo?.title ?? ''
+          const createdTodo = title
+            ? this.db
+                .prepare(
+                  `SELECT id, title FROM todos
+                    WHERE title = ? AND COALESCE(source_message_id, '') = ?
+                    ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+                )
+                .get(title, messageId ?? '') as { id: string; title: string } | undefined
+            : undefined
+          if (createdTodo) todo = createdTodo
         }
         const updated = this.updateStatus(insight.id, 'accepted')
-        return { insight: updated, action: 'create_todo', actionProposal }
+        return { insight: updated, action: 'create_todo', actionProposal, ...(todo ? { todo } : {}) }
       }
       case 'confirm_todo': {
         if (!this.actions) throw new InsightError('NOT_AVAILABLE', '当前未启用动作提案服务')

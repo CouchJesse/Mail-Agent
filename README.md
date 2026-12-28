@@ -1,2 +1,101 @@
-# Mail-Agent
-Mail Clinet with AI Agent
+# Mail Agent
+
+本地优先的 Windows 桌面邮件客户端，内置可自行配置第三方模型的 AI 助手与 Agent。
+
+> 当前处于 **v0.1.1 实测/试用阶段**：核心收发、安全基线、自动规则与 AI 辅助持续迭代中。请使用测试邮箱，不要将未签名安装包用于正式生产邮件。
+
+## 特性
+
+- 多账号 IMAP / POP3 收信、SMTP 发信、草稿/发件箱/定时发送与后台周期收信
+- 会话阅读、本地全文检索与语义搜索、规则过滤器、通讯录、日历与待办
+- 可配置 OpenAI 兼容模型服务：按任务路由、思考深度、用量统计、本地脱敏
+- Agent 对话、引用溯源、写操作确认、聚合分析与报告
+- Windows 桌面安全基线：Electron 沙箱与上下文隔离、CSP、IPC 发送方校验、系统凭据加密、受控 HTML 渲染
+- SQLite（WAL + FTS5）本地存储；默认不接入遥测与崩溃上报
+
+## 环境要求
+
+- Windows 10 1903+ / Windows 11 x64
+- Node.js >= 22（推荐使用 `.nvmrc` 中的版本，当前为 24）
+- npm >= 10
+- 重新编译原生模块时需要 Visual Studio Build Tools（C++ 桌面开发）与 Python
+
+## 快速开始
+
+```powershell
+npm ci
+npm run desktop:dev   # Vite 开发服务器 + Electron 桌面端
+```
+
+也可以只启动浏览器中的原型/演示界面：
+
+```powershell
+npm run dev
+```
+
+演示模式由 Vite 的 `--mode mock` 或开发模式自动启用；生产构建不包含原型数据。`.env.example` 仅作为本地环境变量示例，复制为 `.env` / `.env.local` 或按需设置即可，环境文件不会入库。
+
+## 常用脚本
+
+| 命令 | 用途 |
+|------|------|
+| `npm run desktop:dev` | 启动开发用 Vite 与 Electron |
+| `npm run desktop` | 构建后启动桌面端 |
+| `npm run dev` | 仅启动 Vite（开发模式使用 mock 数据） |
+| `npm run typecheck` | TypeScript 类型检查 |
+| `npm run lint` | oxlint 静态检查 |
+| `npm test` | Vitest 单元/集成测试 |
+| `npm run build` | 生产渲染层 + 主进程 + `check:dist` 安全扫描 |
+| `npm run verify` | typecheck + lint + test + build 聚合门禁 |
+| `npm run audit:prod` | 仅生产依赖的高危漏洞审计 |
+| `npm run dist:win` / `npm run release:win` | 先执行完整门禁，再打 Windows NSIS 安装包到 `release/` |
+| `npm run rebuild:native` | 为 Electron 重新编译 `better-sqlite3` |
+
+## 数据与隐私
+
+- 本地数据默认位于 `%APPDATA%\MailAgent`（覆盖安装/新版本亦沿用该目录）。
+- 邮箱密码、OAuth 令牌与模型 API Key 使用 Electron `safeStorage`（Windows DPAPI）保存；不可用时拒绝退化为明文。
+- 邮件正文、主题、地址与索引目前以 SQLite 明文保存，依赖 Windows 账户与磁盘保护；建议为账户设置强密码并启用 BitLocker。
+- 同步链路日志写入 `%APPDATA%\MailAgent\logs\sync-YYYYMMDD.log`；日志不记录正文与凭据，按天保留 7 天。
+- 调用第三方模型前默认执行本地脱敏（手机号、身份证号、银行卡号、邮箱地址）；可在「设置 → AI 服务」调整，关闭时需二次确认。
+- 仓库不包含真实密钥、个人邮箱数据或试用者信息。真实邮箱的验收截图/结果 JSON 属于本地证据，默认被 `.gitignore` 排除；如需入库必须先脱敏。
+
+## 目录结构
+
+```text
+src/main/        Electron 主进程：适配器、数据库、IPC、服务、Worker
+src/preload/     受控 IPC 桥（contextBridge）
+src/renderer/    React 页面、组件、状态与视图逻辑
+src/shared/      IPC/AI/Agent/P6 契约与安全策略
+tests/           Vitest 单元与集成测试
+scripts/         构建、开发启动、原生重建与产物检查
+doc/             产品、技术、开发、测试、部署与用户文档
+build/           electron-builder 资源与 NSIS 脚本
+proto/           历史 UI 原型（不参与正式构建/发布）
+release/         本地打包产物（不提交，忽略）
+```
+
+## 打包、版本与发布
+
+- 当前版本号见 `package.json`；发布时递增语义化版本并按 tag 创建 GitHub Release，产物名由 `${version}` 生成，不再写死日期。
+- 正式对外发布前必须配置代码签名（electron-builder 读取 `CSC_LINK` / `CSC_KEY_PASSWORD` 或使用托管签名），并在发布流程中验证签名与 SHA-256。
+- 未签名构建只能通过可信渠道用于内部试用，并随附 `SHA256SUMS.txt`。
+- 应用内更新只接受主进程最近一次检查到的 Release 资产，强制 SHA-256 校验，打开前再次校验并弹出主进程确认；如果发布资产缺少 SHA-256 摘要将拒绝下载。
+- 详细流程见 [发布与签名流程](doc/release/release-process.md) 与 [Windows 安装部署说明](doc/deployment/deploy_windows-installation.md)。
+
+## 已知限制（当前试用版）
+
+- 邮件内附件下载/预览与随信投递尚未完整开放；相关入口会明确提示，不应视为已支持。
+- Outlook / Microsoft 365 OAuth 登录尚未接入，请使用其他 IMAP 邮箱或应用专用密码。
+- 服务端/高级搜索、迁移导入、备份恢复、数据清除与诊断包等能力仍在开发中，界面会禁用或如实标注。
+- 仅简体中文界面；远程图片默认阻止（生产 CSP 不放开任意外域图片）；本地邮件数据未加密。
+
+## 开发约定
+
+- 所有外部输入在 IPC 边界用 zod 校验；主进程服务返回结构化错误。
+- 生产渲染层不得静态引入 mock 数据；`npm run check:dist` 会扫描演示数据与敏感标记。
+- 提交前请执行 `npm run verify`；CI 会对每个 PR 执行同样门禁与生产依赖审计。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 Mail Agent Team

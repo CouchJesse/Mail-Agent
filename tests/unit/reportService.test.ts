@@ -193,6 +193,24 @@ describe('ReportService 报告生成与引用校验', () => {
     }
   })
 
+  it('事件报告传入 topicIds 时只引用该事件且在当前范围内的邮件', async () => {
+    seedThree()
+    db.prepare(
+      "INSERT INTO topics(id, title, summary, start_at, end_at, participants_json, keywords_json, user_renamed, pinned, created_at) VALUES ('tp1','报价事件','报价',?,?, '[]', '[]', 0, 0, 1)",
+    ).run(clock - 86_400_000, clock)
+    db.prepare(
+      "INSERT INTO topic_messages(topic_id, message_id, added_by, thread_id, created_at) VALUES ('tp1','m1','auto','t-m1',1)",
+    ).run()
+    db.prepare(
+      "INSERT INTO topic_messages(topic_id, message_id, added_by, thread_id, created_at) VALUES ('tp1','m2','auto','t-m2',1)",
+    ).run()
+
+    const report = await createService().generate({ type: 'event', scope, topicIds: ['tp1'] })
+    expect(report.sourceCount).toBe(2)
+    expect(report.citations.map((citation) => citation.messageId).sort()).toEqual(['m1', 'm2'])
+    expect(report.citations.some((citation) => citation.messageId === 'm3')).toBe(false)
+  })
+
   it('洞察章节接入 InsightService 并把洞察关联写入报告', async () => {
     seedThree()
     const insights = new InsightService(db, query, { now: () => clock })

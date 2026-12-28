@@ -103,15 +103,24 @@ export class SearchService {
     const where = filters.length ? 'AND ' + filters.join(' AND ') : ''
 
     if (q.query.length >= 3) {
+      const match = `"${q.query.replace(/"/g, '""')}"`
+      const totalRow = this.db
+        .prepare(`SELECT COUNT(*) AS c FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
+          WHERE messages_fts MATCH @match ${where}`)
+        .get({ ...params, match }) as { c: number }
       const rows = this.db.prepare(`SELECT m.id, m.subject, m.body_text, m.attachment_names FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
-        WHERE messages_fts MATCH @match ${where} ORDER BY m.sent_at DESC LIMIT @limit`).all({ ...params, match: `"${q.query.replace(/"/g, '""')}"` }) as Row[]
-      return { items: rows.map((r) => this.toItem(r, q.query)), total: rows.length, fallback: false }
+        WHERE messages_fts MATCH @match ${where} ORDER BY m.sent_at DESC LIMIT @limit`).all({ ...params, match }) as Row[]
+      return { items: rows.map((r) => this.toItem(r, q.query)), total: totalRow.c, fallback: false }
     }
     params.like = `%${q.query.replace(/[%_]/g, (c) => '\\' + c)}%`
+    const totalRow = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM messages m
+        WHERE (m.subject LIKE @like ESCAPE '\\' OR m.body_text LIKE @like ESCAPE '\\' OR m.attachment_names LIKE @like ESCAPE '\\') ${where}`)
+      .get(params) as { c: number }
     const rows = this.db.prepare(`SELECT m.id, m.subject, m.body_text, m.attachment_names FROM messages m
       WHERE (m.subject LIKE @like ESCAPE '\\' OR m.body_text LIKE @like ESCAPE '\\' OR m.attachment_names LIKE @like ESCAPE '\\') ${where}
       ORDER BY m.sent_at DESC LIMIT @limit`).all(params) as Row[]
-    return { items: rows.map((r) => this.toItem(r, q.query)), total: rows.length, fallback: false }
+    return { items: rows.map((r) => this.toItem(r, q.query)), total: totalRow.c, fallback: false }
   }
 
   private toItem(r: Row, query: string): SearchItem {

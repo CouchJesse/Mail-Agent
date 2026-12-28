@@ -63,7 +63,7 @@ import {
 } from '@/lib/searchView'
 import { emails, type Email } from '@/lib/mock-data'
 import { prototypeMock } from '@/lib/prototypeMock'
-import { useMailStore } from '@/stores/mailStore'
+import { mapMessageDto, useMailStore } from '@/stores/mailStore'
 import type { SearchItem, SearchResult } from '../../shared/ipcContracts'
 import { cn } from '@/lib/utils'
 
@@ -98,6 +98,8 @@ export function SearchPage() {
   const noResults = params.get('empty') === '1'
 
   const [query, setQuery] = useState(initialQ)
+  const [debouncedQuery, setDebouncedQuery] = useState(initialQ)
+  const [selectedDetail, setSelectedDetail] = useState<Email | null>(null)
   const [scope, setScope] = useState<'local' | 'server'>(modeParam === 'server' ? 'server' : 'local')
   const [semantic, setSemantic] = useState(() =>
     initialSemanticEnabled(params.get('semantic'), isMockEnabled),
@@ -122,6 +124,12 @@ export function SearchPage() {
   const [liveLoading, setLiveLoading] = useState(false)
   const [liveTotal, setLiveTotal] = useState(0)
   const [indexStats, setIndexStats] = useState<{ indexed: number; total: number } | null>(null)
+
+  // 搜索输入防抖：停止输入约 300ms 后再请求，避免每个按键都触发模型意图解析。
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 300)
+    return () => window.clearTimeout(timer)
+  }, [query])
 
   useEffect(() => {
     if (isMock) return
@@ -196,7 +204,7 @@ export function SearchPage() {
 
   useEffect(() => {
     if (source !== 'live') return
-    const q = query.trim()
+    const q = debouncedQuery.trim()
     if (!q) {
       setLiveItems([])
       setLiveTotal(0)
@@ -311,7 +319,7 @@ export function SearchPage() {
     })()
   }, [
     source,
-    query,
+    debouncedQuery,
     semantic,
     accountFilter,
     folderFilter,
@@ -368,9 +376,34 @@ export function SearchPage() {
   }, [isMock, mockResults, liveItems, storeEmails, query])
 
   const selected =
+    (selectedDetail?.id === selectedId ? selectedDetail : null) ??
     results.find((result) => result.email.id === selectedId)?.email ??
     results[0]?.email ??
     null
+
+  // 结果不在当前邮件列表缓存时，按 id 拉取完整邮件（发件人/时间/正文/附件），避免预览只剩 snippet。
+  useEffect(() => {
+    if (isMock || !selectedId) {
+      setSelectedDetail(null)
+      return
+    }
+    if (storeEmails.some((email) => email.id === selectedId)) {
+      setSelectedDetail(null)
+      return
+    }
+    let cancelled = false
+    setSelectedDetail(null)
+    void invoke('mail:getThread', { messageId: selectedId })
+      .then((res) => {
+        if (cancelled || !res.ok) return
+        const dto = res.messages.find((item) => item.id === selectedId)
+        if (dto) setSelectedDetail(mapMessageDto(dto))
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [isMock, selectedId, storeEmails])
 
   const previewHtml = useMemo(() => {
     if (!selected) return ''
@@ -831,14 +864,16 @@ export function SearchPage() {
             {!isMock && liveLoading && <span>· 正在搜索…</span>}
             {!isMock && liveError && <span className="text-destructive">· {liveError}</span>}
             <span className="flex-1" />
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => toast.success('已保存为常用搜索「报价 确认」')}
-            >
-              <SaveIcon data-icon="inline-start" />
-              保存为常用搜索
-            </Button>
+            {isMock && (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => toast.success('已保存为常用搜索「报价 确认」')}
+              >
+                <SaveIcon data-icon="inline-start" />
+                保存为常用搜索
+              </Button>
+            )}
           </div>
 
           <div className="app-scroll min-h-0 flex-1 overflow-y-auto border-t">
@@ -1000,14 +1035,16 @@ export function SearchPage() {
                   <MessageSquareIcon data-icon="inline-start" />
                   问 Agent
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => toast.success('已生成摘要并缓存')}
-                >
-                  <WandSparklesIcon data-icon="inline-start" />
-                  生成摘要
-                </Button>
+                {isMock && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => toast.success('已生成摘要并缓存')}
+                  >
+                    <WandSparklesIcon data-icon="inline-start" />
+                    生成摘要
+                  </Button>
+                )}
               </div>
             </>
           ) : (

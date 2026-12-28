@@ -517,9 +517,30 @@ export function MailPage() {
     })()
   }
 
+  const locatedMailRef = useRef('')
   useEffect(() => {
-    if (mailParam) setSelectedId(mailParam)
-  }, [mailParam])
+    if (!mailParam) return
+    setSelectedId(mailParam)
+    if (source !== 'live') return
+    if (storeEmails.some((email) => email.id === mailParam)) return
+    const attemptKey = `${mailParam}|${activeKey}`
+    if (locatedMailRef.current === attemptKey) return
+    locatedMailRef.current = attemptKey
+    let cancelled = false
+    void invoke('mail:getThread', { messageId: mailParam })
+      .then((res) => {
+        if (cancelled || !res.ok) return
+        const target = res.messages.find((message) => message.id === mailParam)
+        if (!target) return
+        // 搜索结果/引用跳转时，先定位到目标邮件所在账号与目录，再刷新列表。
+        setActiveKey(`folder:${target.accountId}:${target.folderId}`)
+        setSelectedId(target.id)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [mailParam, source, storeEmails, activeKey])
 
   useEffect(() => {
     useUiStore.getState().setMailSelected(selectedId)

@@ -1,6 +1,6 @@
 {
   "name": "mail-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Mail Agent - 本地优先的 Windows 桌面邮件与 AI 助手（实测专用版）",
   "author": "Mail Agent Team",
@@ -21,8 +21,11 @@
     "build:main": "node scripts/build-main.mjs",
     "build": "npm run build:renderer && npm run build:main && npm run check:dist",
     "check:dist": "node scripts/check-production-dist.mjs",
-    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "pack:win": "npm run build && electron-builder --win dir --x64 --publish never",
+    "verify": "npm run typecheck && npm run lint && npm test && npm run build",
+    "audit:prod": "npm audit --omit=dev --audit-level=high",
+    "dist:win": "npm run verify && electron-builder --win nsis --x64 --publish never",
+    "pack:win": "npm run verify && electron-builder --win dir --x64 --publish never",
+    "release:win": "npm run verify && electron-builder --win nsis --x64 --publish never",
     "desktop": "npm run build && electron .",
     "desktop:dev": "node scripts/dev-desktop.mjs",
     "rebuild:native": "node scripts/rebuild-native.mjs",
@@ -31,6 +34,11 @@
     "test": "vitest run",
     "lint": "oxlint"
   },
+  "engines": {
+    "node": ">=22",
+    "npm": ">=10"
+  },
+  "packageManager": "npm@11.12.1",
   "dependencies": {
     "@azure/msal-node": "^7.2.5",
     "better-sqlite3": "^13.2.0",

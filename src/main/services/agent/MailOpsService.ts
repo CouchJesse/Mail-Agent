@@ -103,6 +103,10 @@ export class MailOpsService {
 
   moveMessages(messageIds: string[], folderId: string): MailOpsResult {
     return this.applyPerMessage(messageIds, (message) => {
+      const target = this.db
+        .prepare('SELECT id FROM folders WHERE id = ? AND account_id = ?')
+        .get(folderId, message.account_id)
+      if (!target) throw new Error('目标文件夹不属于邮件所在账号')
       this.pending.move(message.account_id, message.id, folderId)
     })
   }

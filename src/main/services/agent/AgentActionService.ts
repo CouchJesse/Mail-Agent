@@ -129,9 +129,13 @@ export class AgentActionService {
     if (affectedCount > MAX_ACTION_TARGETS) {
       throw new AgentActionError('TOO_MANY_TARGETS', `单次动作最多影响 ${MAX_ACTION_TARGETS} 封邮件，请缩小范围`)
     }
-    if (actionType === 'move_messages') {
-      const folder = this.db.prepare('SELECT id FROM folders WHERE id = ?').get(target.folderId)
-      if (!folder) throw new AgentActionError('VALIDATION_ERROR', '目标文件夹不存在')
+    const moveFolder = actionType === 'move_messages'
+      ? (this.db.prepare('SELECT id, account_id FROM folders WHERE id = ?').get(target.folderId) as
+          | { id: string; account_id: string }
+          | undefined)
+      : undefined
+    if (actionType === 'move_messages' && !moveFolder) {
+      throw new AgentActionError('VALIDATION_ERROR', '目标文件夹不存在')
     }
     if (messageIds.length > 0) {
       try {
@@ -139,6 +143,14 @@ export class AgentActionService {
       } catch (error) {
         const code = error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'OUT_OF_SCOPE'
         throw new AgentActionError(code === 'NOT_FOUND' ? 'NOT_FOUND_TARGET' : 'OUT_OF_SCOPE', error instanceof Error ? error.message : '目标超出范围')
+      }
+    }
+    if (actionType === 'move_messages' && moveFolder && messageIds.length > 0) {
+      const accountRows = this.db
+        .prepare(`SELECT DISTINCT account_id FROM messages WHERE id IN (${messageIds.map(() => '?').join(', ')})`)
+        .all(...messageIds) as Array<{ account_id: string }>
+      if (accountRows.some((row) => row.account_id !== moveFolder.account_id)) {
+        throw new AgentActionError('VALIDATION_ERROR', '目标文件夹不属于目标邮件所在账号，无法跨账号移动')
       }
     }
     const preview = this.buildPreview(messageIds, input.scope)

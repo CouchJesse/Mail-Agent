@@ -195,17 +195,34 @@ export class ReportService {
       to: input.range?.to ?? input.scope?.to ?? rangeDefaults.to,
     }
     const scopeSql = buildScopeSql(scope, { now })
+    const topicContext = input.topicIds?.length ? this.query.loadTopics(input.topicIds) : []
+    const topicMessageIds = Array.from(
+      new Set(topicContext.flatMap((topic) => topic.threads.flatMap((thread) => thread.messageIds))),
+    )
+    let topicFilter = ''
+    const topicParams: Record<string, string> = {}
+    if (input.topicIds?.length) {
+      if (topicMessageIds.length === 0) {
+        throw new ReportError('NO_SOURCE', '所选事件没有可用邮件，无法生成事件报告')
+      }
+      topicMessageIds.forEach((messageId, index) => {
+        topicParams[`topicMsg${index}`] = messageId
+      })
+      topicFilter = ` AND m.id IN (${topicMessageIds.map((_, index) => `@topicMsg${index}`).join(', ')})`
+    }
+    const sourceParams = { ...scopeSql.params, ...topicParams }
+    const sourceWhere = `${scopeSql.where}${topicFilter}`
     const total = (
-      this.db.prepare(`SELECT COUNT(*) AS c FROM messages m WHERE ${scopeSql.where}`).get(scopeSql.params) as { c: number }
+      this.db.prepare(`SELECT COUNT(*) AS c FROM messages m WHERE ${sourceWhere}`).get(sourceParams) as { c: number }
     ).c
-    if (total === 0) throw new ReportError('NO_SOURCE', '当前范围内没有邮件，无法生成报告')
+    if (total === 0) throw new ReportError('NO_SOURCE', input.topicIds?.length ? '所选事件在当前范围内没有邮件，无法生成报告' : '当前范围内没有邮件，无法生成报告')
     const sourceRows = this.db
       .prepare(
         `SELECT vc.message_id, vc.subject, vc.from_json, vc.sent_at, vc.snippet, vc.body_text, vc.content_hash, vc.thread_id
            FROM messages m JOIN v_agent_message_card vc ON vc.message_id = m.id
-          WHERE ${scopeSql.where} ORDER BY vc.sent_at DESC, vc.message_id DESC LIMIT ${MAX_SOURCE_MESSAGES}`,
+          WHERE ${sourceWhere} ORDER BY vc.sent_at DESC, vc.message_id DESC LIMIT ${MAX_SOURCE_MESSAGES}`,
       )
-      .all(scopeSql.params) as SourceMessageRow[]
+      .all(sourceParams) as SourceMessageRow[]
     const sources: CitationSource[] = sourceRows.map((row) => ({
       id: row.message_id,
       subject: row.subject,
@@ -240,7 +257,6 @@ export class ReportService {
     const warnings: string[] = []
     if (total < 3) warnings.push('LOW_SOURCE_WARNING')
     if (total > sourceRows.length) warnings.push('SOURCE_TRUNCATED')
-    const topicContext = input.topicIds?.length ? this.query.loadTopics(input.topicIds) : []
     const title =
       input.title?.trim() ||
       (type === 'daily'

@@ -15,6 +15,7 @@ import {
 } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import type Database from 'better-sqlite3'
 import {
@@ -31,6 +32,7 @@ import {
 import { DB_FILE_NAME } from '../shared/app'
 import type { EmlOpenPayload, PrintEmailRequest, PrintEmailResponse } from '../shared/ipcContracts'
 import type { CalendarReminder } from '../shared/p6Contracts'
+import type { UpdateCheckResult } from '../shared/updateContracts'
 import { findEmlArgument, readEmlPayload } from './emlFile'
 import { createIpcSenderGuard, isAllowedRendererUrl } from './ipc/senderGuard'
 import { createFileSyncLog } from './services/sync/SyncLog'
@@ -428,6 +430,8 @@ async function setupIpc(): Promise<void> {
   ])
   const dbPath = path.join(app.getPath('userData'), DB_FILE_NAME)
   const updatesDir = path.join(app.getPath('userData'), 'updates')
+  let trustedUpdate: UpdateCheckResult | null = null
+  const UPDATE_TRUST_TTL_MS = 30 * 60_000
   fs.mkdirSync(path.dirname(dbPath), { recursive: true })
   const db = openDatabase(dbPath)
   localDb = db
@@ -443,19 +447,82 @@ async function setupIpc(): Promise<void> {
     openExternal: (url) => shell.openExternal(url),
     vault: new VaultService(db, crypto),
     connectivity: createDefaultConnectivityTester(),
-    checkForUpdates: () => updateService.checkForUpdates({ currentVersion: app.getVersion() }),
+    checkForUpdates: async () => {
+      const result = await updateService.checkForUpdates({ currentVersion: app.getVersion() })
+      trustedUpdate = result
+      return result
+    },
     // 渲染层挂载后拉取待展示的 .eml，覆盖“推送早于订阅”的启动竞态
     takePendingEml: () => {
       const payload = activeEmlPayload
       activeEmlPayload = null
       return payload
     },
-    downloadUpdate: (request) => updateService.downloadUpdateAsset({ request, targetDir: updatesDir }),
+    // 更新下载只允许主进程最近一次检查到的 Release，不接受渲染层自由指定 URL/哈希。
+    downloadUpdate: async (request) => {
+      const trusted = trustedUpdate
+      if (!trusted?.ok || !trusted.hasUpdate || !trusted.latestVersion || !trusted.downloadUrl) {
+        return { ok: false, error: '请先检查更新；只有最近检查到的新版本才允许下载' }
+      }
+      if (Date.now() - trusted.checkedAt > UPDATE_TRUST_TTL_MS) {
+        return { ok: false, error: '更新检查结果已过期，请重新检查更新' }
+      }
+      if (request.version !== trusted.latestVersion) {
+        return { ok: false, error: '请求的版本与最近检查结果不一致，已拒绝下载' }
+      }
+      if (request.url !== trusted.downloadUrl) {
+        return { ok: false, error: '下载地址与最近检查结果不一致，已拒绝下载' }
+      }
+      if (request.fileName && trusted.downloadFileName && request.fileName !== trusted.downloadFileName) {
+        return { ok: false, error: '更新包文件名与最近检查结果不一致，已拒绝下载' }
+      }
+      if (!trusted.downloadSha256) {
+        return { ok: false, error: '发布资产缺少 SHA256 摘要，出于安全原因拒绝下载' }
+      }
+      if (request.sha256 && request.sha256.toLowerCase() !== trusted.downloadSha256) {
+        return { ok: false, error: '请求的 SHA256 与官方检查结果不一致，已拒绝下载' }
+      }
+      return updateService.downloadUpdateAsset({
+        request: {
+          version: trusted.latestVersion,
+          url: trusted.downloadUrl,
+          sha256: trusted.downloadSha256,
+          fileName: trusted.downloadFileName,
+        },
+        targetDir: updatesDir,
+      })
+    },
     openDownloadedUpdate: async (filePath) => {
       if (!updateService.isSafeDownloadedUpdatePath(filePath, updatesDir)) {
         return { ok: false, error: '安装包路径不合法' }
       }
       if (!fs.existsSync(filePath)) return { ok: false, error: '更新包文件不存在' }
+      const trusted = trustedUpdate
+      if (!trusted?.latestVersion || !trusted.downloadSha256 || !trusted.downloadFileName) {
+        return { ok: false, error: '缺少可信的更新校验信息，请重新检查更新后再打开' }
+      }
+      if (path.basename(filePath) !== trusted.downloadFileName) {
+        return { ok: false, error: '安装包与最近检查到的版本不一致，已拒绝打开' }
+      }
+      let actualSha256 = ''
+      try {
+        actualSha256 = createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
+      } catch {
+        return { ok: false, error: '无法读取更新包进行校验' }
+      }
+      if (actualSha256 !== trusted.downloadSha256) {
+        return { ok: false, error: '更新包 SHA256 校验失败，可能已被替换，已拒绝打开' }
+      }
+      const confirmation = await dialog.showMessageBox({
+        type: 'question',
+        buttons: ['取消', '打开安装包'],
+        defaultId: 0,
+        cancelId: 0,
+        title: '打开更新安装包',
+        message: '确认运行下载的更新安装包？',
+        detail: `版本 ${trusted.latestVersion} · ${trusted.downloadFileName}\nSHA256 校验已通过。当前安装包尚未代码签名，Windows 可能提示未知发布者。`,
+      })
+      if (confirmation.response !== 1) return { ok: false, error: '已取消打开更新包' }
       const error = await shell.openPath(filePath)
       return error ? { ok: false, error } : { ok: true }
     },

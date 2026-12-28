@@ -1075,6 +1075,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       now,
       providers: ai,
       actions,
+      rules: ruleService,
       ...(draftService
         ? {
             draft: {

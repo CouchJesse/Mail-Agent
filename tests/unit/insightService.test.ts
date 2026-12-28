@@ -11,6 +11,7 @@ import { PendingOpsService } from '../../src/main/services/sync/PendingOpsServic
 import { MailOpsService } from '../../src/main/services/agent/MailOpsService'
 import { AgentActionService } from '../../src/main/services/agent/AgentActionService'
 import { InsightService } from '../../src/main/services/InsightService'
+import { RuleService } from '../../src/main/services/rules/RuleService'
 
 const fakeCrypto: CryptoProvider = {
   isAvailable: () => true,
@@ -80,9 +81,12 @@ function replyJson(res: http.ServerResponse, content: string): void {
 }
 
 function createInsightService(overrides: { draft?: unknown } = {}): InsightService {
+  const mailOpsForRules = new MailOpsService(db, write, { now: () => clock })
+  const rules = new RuleService(db, mailOpsForRules, { now: () => clock })
   return new InsightService(db, query, {
     providers,
     actions,
+    rules,
     now: () => clock,
     ...(overrides.draft ? { draft: overrides.draft as never } : {}),
   })
@@ -253,13 +257,15 @@ describe('InsightService 采纳动作与有用/无用样例', () => {
     expect(samples.map((row) => row.verdict)).toEqual(['useful', 'useless'])
   })
 
-  it('rule_draft 返回预填规则草稿不启用', async () => {
+  it('rule_draft 持久化一条未启用规则并返回草稿', async () => {
     const id = await seedInsight()
     const result = await insights.act({ insightId: id, action: 'rule_draft' })
     expect(result.ruleDraft?.enabled).toBe(false)
     expect(result.ruleDraft?.conditions.length).toBeGreaterThan(0)
     expect(result.ruleDraft?.actions[0].type).toBe('apply_label')
     expect(result.insight.status).toBe('accepted')
+    const saved = db.prepare('SELECT name, enabled FROM rules LIMIT 1').get() as { name: string; enabled: number } | undefined
+    expect(saved).toMatchObject({ name: result.ruleDraft?.name, enabled: 0 })
   })
 
   it('create_todo 生成确认提案并可确认执行；draft 返回预览', async () => {
@@ -271,6 +277,7 @@ describe('InsightService 采纳动作与有用/无用样例', () => {
     const confirmed = await insights.act({ insightId: id, action: 'create_todo', confirm: true })
     expect(confirmed.actionProposal?.status).toBe('executed')
     expect((db.prepare('SELECT COUNT(*) AS c FROM todos').get() as { c: number }).c).toBe(1)
+    expect(confirmed.todo).toMatchObject({ title: expect.any(String) })
     expect(confirmed.insight.status).toBe('accepted')
 
     const id2 = await seedInsight()

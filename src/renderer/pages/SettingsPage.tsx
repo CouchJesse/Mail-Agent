@@ -193,8 +193,6 @@ export function SettingsPage() {
   const [batchBusy, setBatchBusy] = useState(false)
   const [editAccountId, setEditAccountId] = useState<string | null>(null)
   const [accountName, setAccountName] = useState('')
-  const [accountProtocol, setAccountProtocol] = useState<'IMAP' | 'POP3'>('IMAP')
-  const [popRetention, setPopRetention] = useState('7')
   const [editAccountOpen, setEditAccountOpen] = useState(false)
   // 数据管理：本地存储与索引的真实统计
   const [storageStats, setStorageStats] = useState<{
@@ -588,7 +586,7 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">邮箱账号（{accounts.length}）</CardTitle>
                       <CardDescription className="text-xs">
-                        支持 IMAP、POP3、Microsoft 365（OAuth 2.0）与 CalDAV / CardDAV。
+                        当前版本支持 IMAP、POP3 邮箱；Outlook / Microsoft 365 OAuth 与 CalDAV / CardDAV 尚未接入，入口会明确提示。
                       </CardDescription>
                       <CardAction>
                         <Button size="sm" onClick={() => setAddOpen(true)}>
@@ -686,7 +684,6 @@ export function SettingsPage() {
                                   onClick={() => {
                                     setEditAccountId(account.id)
                                     setAccountName(account.name)
-                                    setAccountProtocol(account.protocol === 'POP3/SMTP' ? 'POP3' : 'IMAP')
                                     setEditAccountOpen(true)
                                   }}
                                 >
@@ -1792,82 +1789,9 @@ export function SettingsPage() {
                   onChange={(e) => setAccountName(e.target.value)}
                 />
               </Field>
-              <Field>
-                <FieldLabel>收信协议</FieldLabel>
-                <ToggleGroup
-                  type="single"
-                  value={accountProtocol}
-                  onValueChange={(v) => {
-                    if (v === 'IMAP' || v === 'POP3') setAccountProtocol(v)
-                  }}
-                  variant="outline"
-                  size="sm"
-                  className="w-full"
-                >
-                  <ToggleGroupItem value="IMAP" className="flex-1">
-                    IMAP
-                  </ToggleGroupItem>
-                  <ToggleGroupItem value="POP3" className="flex-1">
-                    POP3
-                  </ToggleGroupItem>
-                </ToggleGroup>
-                {accountProtocol === 'POP3' && (
-                  <Alert className="mt-2">
-                    <TriangleAlertIcon />
-                    <AlertTitle>POP3 不映射服务端文件夹</AlertTitle>
-                    <AlertDescription>
-                      仅收件箱可同步，移动与删除行为取决于服务端保留策略。
-                    </AlertDescription>
-                  </Alert>
-                )}
-              </Field>
-              <Field>
-                <FieldLabel>服务器副本保留（POP3）</FieldLabel>
-                <Select value={popRetention} onValueChange={setPopRetention}>
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="7">保留 7 天（默认）</SelectItem>
-                      <SelectItem value="30">保留 30 天</SelectItem>
-                      <SelectItem value="0">下载成功后删除服务端副本</SelectItem>
-                      <SelectItem value="keep">永久保留</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field>
-                <FieldLabel>首次同步范围</FieldLabel>
-                <Select defaultValue="30">
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="30">最近 30 天（默认）</SelectItem>
-                      <SelectItem value="90">最近 90 天</SelectItem>
-                      <SelectItem value="all">全部历史邮件</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field>
-                <FieldLabel>自动收信间隔</FieldLabel>
-                <Select defaultValue="5">
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="1">每 1 分钟</SelectItem>
-                      <SelectItem value="5">每 5 分钟（默认）</SelectItem>
-                      <SelectItem value="15">每 15 分钟</SelectItem>
-                      <SelectItem value="manual">仅手动收信</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
+              <FieldDescription>
+                当前仅支持修改显示名称并保存。协议、服务器、端口、POP3 保留策略与凭据请通过重新添加账号或账号数据管理处理；同步范围与自动收信间隔尚未提供逐账号配置。
+              </FieldDescription>
             </FieldGroup>
           </div>
           <SheetFooter>
@@ -1875,9 +1799,24 @@ export function SettingsPage() {
               取消
             </Button>
             <Button
-              onClick={() => {
-                setEditAccountOpen(false)
-                toast.success('账号设置已保存')
+              onClick={async () => {
+                if (!editAccountId) return
+                const displayName = accountName.trim()
+                try {
+                  const res = await invoke('accounts:update', {
+                    accountId: editAccountId,
+                    patch: { displayName: displayName || null },
+                  })
+                  if (!res.ok) {
+                    toast.error(res.message ?? '账号设置保存失败')
+                    return
+                  }
+                  setEditAccountOpen(false)
+                  await useMailStore.getState().loadMailbox()
+                  toast.success('账号显示名称已保存')
+                } catch {
+                  toast.error('无法连接本地服务，账号设置未保存')
+                }
               }}
             >
               保存设置
