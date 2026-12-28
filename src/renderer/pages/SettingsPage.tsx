@@ -102,6 +102,7 @@ import {
   normalizeTemplates,
   SIGNATURES_SETTING_KEY,
   TEMPLATES_SETTING_KEY,
+  upsertTemplate,
   type MailSignature,
   type MailTemplate,
 } from '../../shared/composeLibrary'
@@ -281,6 +282,7 @@ export function SettingsPage() {
   const [signatureDraft, setSignatureDraft] = useState({ name: '', account: '全部账号', scene: '新邮件 / 回复', content: '' })
   const [templateOpen, setTemplateOpen] = useState(false)
   const [templateDraft, setTemplateDraft] = useState({ name: '', category: '销售', scope: '全部账号', subject: '', body: '' })
+  const [templateEditingId, setTemplateEditingId] = useState<string | null>(null)
 
   // 通讯录与日历
   const [autoCollect, setAutoCollect] = useState(false)
@@ -1506,6 +1508,7 @@ export function SettingsPage() {
                           size="sm"
                           variant="outline"
                           onClick={() => {
+                            setTemplateEditingId(null)
                             setTemplateDraft({ name: '', category: '销售', scope: '全部账号', subject: '', body: '' })
                             setTemplateOpen(true)
                           }}
@@ -1531,6 +1534,23 @@ export function SettingsPage() {
                             </div>
                             <span className="text-xs text-muted-foreground">主题：{tpl.subject}</span>
                           </div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              setTemplateEditingId(tpl.id)
+                              setTemplateDraft({
+                                name: tpl.name,
+                                category: tpl.category,
+                                scope: tpl.scope,
+                                subject: tpl.subject,
+                                body: tpl.body,
+                              })
+                              setTemplateOpen(true)
+                            }}
+                          >
+                            编辑
+                          </Button>
                           <Button
                             variant="ghost"
                             size="xs"
@@ -2387,8 +2407,10 @@ export function SettingsPage() {
       <Dialog open={templateOpen} onOpenChange={setTemplateOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>新建模板</DialogTitle>
-            <DialogDescription>模板包含名称、分类、适用范围、主题与正文；在写信页可搜索并插入。</DialogDescription>
+            <DialogTitle>{templateEditingId ? '编辑模板' : '新建模板'}</DialogTitle>
+            <DialogDescription>
+              模板包含名称、分类、适用范围、主题与正文；在写信页可搜索并插入。编辑不会改变模板 ID。
+            </DialogDescription>
           </DialogHeader>
           <FieldGroup className="gap-3">
             <Field>
@@ -2469,13 +2491,14 @@ export function SettingsPage() {
                     return
                   }
                   const record: MailTemplate = {
-                    id: `tpl-${Date.now()}`,
+                    id: templateEditingId ?? `tpl-${Date.now()}`,
                     ...templateDraft,
                     name: templateDraft.name.trim(),
                   }
-                  if (await persistTemplates([...templates, record])) {
+                  if (await persistTemplates(upsertTemplate(templates, record))) {
                     setTemplateOpen(false)
-                    toast.success('模板已保存')
+                    setTemplateEditingId(null)
+                    toast.success(templateEditingId ? '模板已更新' : '模板已保存')
                   }
                 })()
               }}

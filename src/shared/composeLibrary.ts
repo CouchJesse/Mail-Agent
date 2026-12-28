@@ -83,6 +83,12 @@ export function normalizeTemplates(value: unknown): MailTemplate[] {
   return result
 }
 
+export function upsertTemplate(templates: MailTemplate[], template: MailTemplate): MailTemplate[] {
+  return templates.some((item) => item.id === template.id)
+    ? templates.map((item) => (item.id === template.id ? template : item))
+    : [...templates, template]
+}
+
 export function normalizeComposePreferences(value: unknown): ComposePreferences {
   if (!value || typeof value !== 'object') return { ...DEFAULT_COMPOSE_PREFERENCES }
   const record = value as Record<string, unknown>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeComposePreferences, normalizeSignatures, normalizeTemplates } from '../../src/shared/composeLibrary'
+import {
+  normalizeComposePreferences,
+  normalizeSignatures,
+  normalizeTemplates,
+  upsertTemplate,
+} from '../../src/shared/composeLibrary'
 
 describe('签名与模板设置规范化', () => {
   it('过滤非法签名条目并补齐默认字段', () => {
@@ -29,6 +34,15 @@ describe('签名与模板设置规范化', () => {
       { id: 't2', name: '无正文时兼容旧数据', category: '通用', scope: '全部账号', subject: '', body: '' },
     ])
     expect(normalizeTemplates('bad')).toEqual([])
+  })
+
+  it('模板编辑按稳定 ID 覆盖，新模板追加到末尾', () => {
+    const first = { id: 't1', name: '报价', category: '销售', scope: '全部账号', subject: '报价', body: '旧正文' }
+    const second = { id: 't2', name: '会议', category: '客户', scope: '全部账号', subject: '', body: '会议模板' }
+    const updated = { ...first, name: '报价更新', body: '新正文' }
+    const created = { id: 't3', name: '周报', category: '内部', scope: '全部账号', subject: '周报', body: '周报模板' }
+    expect(upsertTemplate([first, second], updated)).toEqual([updated, second])
+    expect(upsertTemplate([first, second], created)).toEqual([first, second, created])
   })
 
   it('写信偏好校验默认账号与引用原文开关', () => {
