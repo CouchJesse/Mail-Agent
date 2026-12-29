@@ -27,6 +27,7 @@
 - [2026-12-28 项目功能与开发审计报告](dev_project-audit-report-20261228.md)：剩余缺陷与风险来源。
 - [审计修复与验证记录](dev_audit-remediation-log-20261228.md)：已闭环项、残余项与外部阻塞。
 - [PRD 第 13 章验收矩阵](dev_acceptance-matrix-20261229.md)：64 项验收的主责阶段、最低证据与当前缺口（W0-6 产物）。
+- [W0 本地工程准备与 W1 交付验证记录](dev_w0-w1-verification-20261229.md)：提交基线、工作区/干净克隆门禁、E2E 结果与未覆盖边界。
 - [发布与签名流程](../release/release-process.md)：版本、CI、打包、签名与 GitHub Release 流程。
 
 ### 1.2 当前基线（2026-12-29）
