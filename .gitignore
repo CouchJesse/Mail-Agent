@@ -23,8 +23,8 @@ playwright-report
 !.env.example
 
 # Local packaging / release artifacts (large binaries and generated manifests)
-release/
-release-win/
+/release/
+/release-win/
 builder-debug.yml
 builder-effective-config.yaml
 *.blockmap
