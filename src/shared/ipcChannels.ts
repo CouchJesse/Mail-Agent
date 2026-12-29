@@ -29,6 +29,7 @@ export const IPC_CHANNELS = [
   'calendar:icsPreview', 'calendar:icsApply', 'calendar:reminders',
   'todos:list', 'todos:create', 'todos:update', 'todos:delete',
   'settings:get', 'settings:set',
+  'backup:create', 'backup:inspect', 'backup:restore', 'backup:restart',
   'app:notify', 'app:openExternal', 'app:thirdPartyNotices',
   'app:storage:stats',
   'app:update:check', 'app:update:download', 'app:update:openDownloaded',

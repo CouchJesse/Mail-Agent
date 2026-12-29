@@ -18,11 +18,18 @@ import type {
 } from './aiContracts'
 
 import type { UpdateCheckResult, UpdateDownloadResult } from './updateContracts'
+import type {
+  BackupCreateResponse,
+  BackupInspectResponse,
+  BackupRestartResponse,
+  BackupRestoreResponse,
+} from './backupContracts'
 
 export type { ConnectivityResult, SearchItem, SearchResult }
 export type * from './aiContracts'
 export type * from './agentContracts'
 export type * from './updateContracts'
+export type * from './backupContracts'
 
 export type IpcErrorCode =
   | 'NOT_AVAILABLE'
@@ -651,6 +658,10 @@ export interface IpcResponseMap {
   'todos:delete': IpcResult<{ deleted: boolean }>
   'settings:get': IpcResult<SettingsGetResponse>
   'settings:set': IpcResult
+  'backup:create': IpcResult<BackupCreateResponse>
+  'backup:inspect': IpcResult<BackupInspectResponse>
+  'backup:restore': IpcResult<BackupRestoreResponse>
+  'backup:restart': IpcResult<BackupRestartResponse>
   'app:notify': IpcResult
   'app:openExternal': IpcResult
   'app:thirdPartyNotices': IpcResult<{ content: string }>

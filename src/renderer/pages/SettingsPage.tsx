@@ -95,6 +95,7 @@ import {
 } from '../../shared/calendarSettings'
 import type { CalendarDto } from '../../shared/p6Contracts'
 import type { UpdateCheckResult, UpdateDownloadResult } from '../../shared/updateContracts'
+import type { BackupSummaryDto } from '../../shared/backupContracts'
 import {
   COMPOSE_PREFERENCES_SETTING_KEY,
   normalizeComposePreferences,
@@ -233,6 +234,13 @@ export function SettingsPage() {
     indexedCount: number
     folderCount: number
   } | null>(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [restoreBusy, setRestoreBusy] = useState(false)
+  const [restoreInspect, setRestoreInspect] = useState<{
+    token: string
+    fileName: string
+    summary: BackupSummaryDto
+  } | null>(null)
 
   useEffect(() => {
     if (currentSection !== 'data' || !hasDesktopBridge()) return
@@ -255,6 +263,75 @@ export function SettingsPage() {
       clearTimeout(timer)
     }
   }, [currentSection])
+
+  async function createBackupNow(): Promise<void> {
+    if (backupBusy || restoreBusy) return
+    if (isMockEnabled || !hasDesktopBridge()) {
+      toast.info('演示模式或非桌面环境不会执行本地备份')
+      return
+    }
+    setBackupBusy(true)
+    try {
+      const result = await invoke('backup:create', {})
+      if (!result.ok) {
+        toast.error(result.message ?? '本地备份失败')
+        return
+      }
+      if (result.canceled) return
+      toast.success(`备份已保存：${result.path}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '本地备份失败')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function inspectBackupForRestore(): Promise<void> {
+    if (backupBusy || restoreBusy) return
+    if (isMockEnabled || !hasDesktopBridge()) {
+      toast.info('演示模式或非桌面环境不会执行本地恢复')
+      return
+    }
+    setBackupBusy(true)
+    try {
+      const result = await invoke('backup:inspect', {})
+      if (!result.ok) {
+        toast.error(result.message ?? '读取备份失败')
+        return
+      }
+      if (result.canceled) return
+      setRestoreInspect({ token: result.token, fileName: result.fileName, summary: result.summary })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '读取备份失败')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  async function confirmRestoreFromBackup(): Promise<void> {
+    if (!restoreInspect || restoreBusy) return
+    setRestoreBusy(true)
+    try {
+      const result = await invoke('backup:restore', {
+        token: restoreInspect.token,
+        confirm: true,
+      })
+      if (!result.ok) {
+        toast.error(result.message ?? '恢复失败')
+        return
+      }
+      toast.success('恢复包已验证并暂存，正在重启应用…')
+      setRestoreInspect(null)
+      const restart = await invoke('backup:restart', {})
+      if (!restart.ok) {
+        toast.error(restart.message ?? '恢复将在下次启动应用时生效')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '恢复失败')
+    } finally {
+      setRestoreBusy(false)
+    }
+  }
 
   // 通用
   const [autoLaunch, setAutoLaunch] = useState(false)
@@ -1942,27 +2019,39 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">备份与恢复</CardTitle>
                       <CardDescription className="text-xs">
-                        本地备份与恢复功能尚未提供（开发中）。当前版本不会生成备份文件，也不会覆盖或恢复任何本地数据。
+                        将邮件数据库、规则、模板、签名、联系人、日历、待办与草稿暂存附件打包为单个 ZIP。备份不包含账号密码、OAuth 令牌或 API Key。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-4">
-                      <Alert>
+                      <Alert variant="destructive">
                         <TriangleAlertIcon />
-                        <AlertTitle>备份与恢复尚未提供</AlertTitle>
+                        <AlertTitle>备份文件包含个人邮件数据</AlertTitle>
                         <AlertDescription>
-                          界面入口已禁用，不会显示成功提示。未来实现备份时将不包含任何凭据与 API Key。
+                          备份未加密，请妥善保管。恢复会覆盖当前本地数据并在重启应用后生效；恢复后账号凭据与 AI API Key 需要重新填写或重新授权。
                         </AlertDescription>
                       </Alert>
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button size="sm" disabled>
+                        <Button
+                          size="sm"
+                          disabled={backupBusy || restoreBusy || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => void createBackupNow()}
+                        >
                           <DownloadIcon data-icon="inline-start" />
-                          立即备份（开发中）
+                          {backupBusy ? '备份处理中…' : '立即备份'}
                         </Button>
-                        <Button variant="outline" size="sm" disabled>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={backupBusy || restoreBusy || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => void inspectBackupForRestore()}
+                        >
                           <UploadIcon data-icon="inline-start" />
-                          从备份恢复（开发中）
+                          {backupBusy ? '读取备份中…' : '从备份恢复'}
                         </Button>
                       </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        备份包含邮件正文、联系人、日历与附件文本缓存，不包含登录凭据。恢复前请确认当前数据已另行备份；恢复包校验通过后会自动重启应用。
+                      </p>
                     </CardContent>
                   </Card>
 
@@ -2531,6 +2620,77 @@ export function SettingsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setThirdPartyOpen(false)}>
               关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={restoreInspect !== null}
+        onOpenChange={(open) => {
+          if (!open && !restoreBusy) setRestoreInspect(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>确认从备份恢复</DialogTitle>
+            <DialogDescription>
+              请核对备份包内容。确认后将先完整校验恢复包，再重启应用替换当前本地数据。
+            </DialogDescription>
+          </DialogHeader>
+          {restoreInspect && (
+            <div className="flex flex-col gap-3 text-sm">
+              <div className="grid gap-1.5 rounded-lg border bg-muted/20 p-3 text-xs">
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">备份文件</span>
+                  <span className="text-right font-medium break-all">{restoreInspect.fileName}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">创建时间</span>
+                  <span>{new Date(restoreInspect.summary.createdAt).toLocaleString('zh-CN')}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">应用 / 数据版本</span>
+                  <span>
+                    {restoreInspect.summary.appVersion} / schema {restoreInspect.summary.schemaVersion}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">内容规模</span>
+                  <span>
+                    {restoreInspect.summary.counts.accounts} 个账号 · {restoreInspect.summary.counts.messages} 封邮件 ·{' '}
+                    {restoreInspect.summary.counts.stagedAttachments} 个草稿附件
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted-foreground">备份体积</span>
+                  <span>{formatBytes(restoreInspect.summary.totalBytes)}</span>
+                </div>
+              </div>
+              <Alert variant="destructive">
+                <TriangleAlertIcon />
+                <AlertTitle>将覆盖当前全部本地数据</AlertTitle>
+                <AlertDescription>
+                  恢复会替换当前数据库与草稿暂存附件，并清除当前本地凭据。账号密码、OAuth 令牌和 AI API Key
+                  不包含在备份中，恢复后需要重新填写或授权；应用会自动重启。
+                </AlertDescription>
+              </Alert>
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={restoreBusy}
+              onClick={() => setRestoreInspect(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={restoreBusy}
+              onClick={() => void confirmRestoreFromBackup()}
+            >
+              {restoreBusy ? '验证恢复包…' : '确认恢复并重启'}
             </Button>
           </DialogFooter>
         </DialogContent>

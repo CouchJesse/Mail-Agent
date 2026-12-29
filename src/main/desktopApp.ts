@@ -38,6 +38,8 @@ import { findEmlArgument, readEmlPayload } from './emlFile'
 import { createIpcSenderGuard, isAllowedRendererUrl } from './ipc/senderGuard'
 import { createFileSyncLog } from './services/sync/SyncLog'
 import { closeDatabase } from './db/lifecycle'
+import { rebuildSearchIndexes } from './db/ftsMaintenance'
+import { applyPendingRestore } from './services/backup/BackupService'
 import { withSecurityHeaders } from './protocolSecurity'
 import { buildPrintHtml, PRINT_DOCUMENT_CSP } from './printHtml'
 import {
@@ -468,8 +470,18 @@ async function setupIpc(): Promise<void> {
   let trustedUpdate: UpdateCheckResult | null = null
   const UPDATE_TRUST_TTL_MS = 30 * 60_000
   fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+  const pendingRestore = await applyPendingRestore(path.dirname(dbPath))
   const db = openDatabase(dbPath)
   localDb = db
+  let indexRebuildFailed = false
+  if (pendingRestore.applied) {
+    try {
+      rebuildSearchIndexes(db)
+    } catch (error) {
+      indexRebuildFailed = true
+      console.error('[restore] 恢复后重建全文索引失败：', error instanceof Error ? error.message : String(error))
+    }
+  }
   trayConfirmed = readSettingFlag(TRAY_CONFIRMED_SETTING_KEY)
   applyAutoLaunch(readSettingBoolean('shell.autoLaunch', false))
   const crypto = {
@@ -599,11 +611,47 @@ async function setupIpc(): Promise<void> {
     },
     // 同步链路日志落盘到用户数据目录，便于排查“操作后不同步”类问题
     syncLog: createFileSyncLog(path.join(app.getPath('userData'), 'logs')),
+    backupUserDataDir: path.join(app.getPath('userData')),
+    appVersion: app.getVersion(),
+    pickBackupSavePath: async (defaultFileName) => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      const options = {
+        title: '保存本地备份',
+        defaultPath: path.join(app.getPath('documents'), defaultFileName),
+        filters: [{ name: 'Mail Agent 备份', extensions: ['zip'] }],
+      }
+      const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+      return result.canceled || !result.filePath ? null : result.filePath
+    },
+    pickBackupOpenPath: async () => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      const options = {
+        title: '选择本地备份包',
+        filters: [{ name: 'Mail Agent 备份', extensions: ['zip'] }],
+        properties: ['openFile' as const],
+      }
+      const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+      return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
+    },
+    relaunchApp: () => {
+      app.relaunch()
+      setTimeout(() => app.quit(), 250)
+    },
     emitSyncWarning: (event) => {
       const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
       if (win && !win.isDestroyed()) win.webContents.send('sync:warning', event)
     },
   })
+  if (pendingRestore.applied && !captureHooks) {
+    await dialog.showMessageBox({
+      type: 'info',
+      title: '备份恢复完成',
+      message: '本地数据已从备份恢复',
+      detail: `账号密码、OAuth 令牌与 API Key 未随备份保存，请重新输入账号凭据或重新授权，并重新填写 AI 服务 API Key。${
+        indexRebuildFailed ? '全文索引重建失败，请稍后重启应用重试或重新建立搜索索引。' : '全文索引已重建。'
+      }`,
+    })
+  }
 }
 
 function shutdownLocalDb(): void {

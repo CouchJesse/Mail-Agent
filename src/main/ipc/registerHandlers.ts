@@ -47,6 +47,7 @@ import {
 import type { SyncLogEntry } from '../services/sync/SyncLog'
 import { MailWriteService as MailWriteServiceImpl, toAttachmentMetadata } from '../services/data-access/MailWriteService'
 import { SearchService } from '../services/SearchService'
+import { BackupService, BackupServiceError, hasPendingRestore } from '../services/backup/BackupService'
 import type { VaultService } from '../security/vault'
 import type { MailCredentials } from '../adapters/connectivity'
 import { ProviderService, ProviderServiceError } from '../services/ai/providerService'
@@ -177,6 +178,11 @@ export interface IpcHandlerDeps {
   ) => Promise<AttachmentTextResult>
   // 附件文本落库服务（测试可注入）；默认使用真实 SQLite + worker 实现。
   attachmentExtractor?: AttachmentExtractService
+  backupUserDataDir?: string
+  appVersion?: string
+  pickBackupSavePath?: (defaultFileName: string) => Promise<string | null>
+  pickBackupOpenPath?: () => Promise<string | null>
+  relaunchApp?: () => void | Promise<void>
   // 桌面端设置生效回调（例如开机启动需要立即调用 Electron 登录项 API）
   onSettingChanged?: (key: string, value: unknown) => void
 }
@@ -427,6 +433,12 @@ const attachmentPreviewTextSchema = z.object({
   attachmentId: z.string().min(1).max(300).optional(),
 }).refine((value) => (!value.messageId && !value.attachmentId) || Boolean(value.messageId && value.attachmentId), {
   message: '附件归属信息不完整',
+})
+
+const BACKUP_INSPECT_TTL_MS = 10 * 60_000
+const backupRestoreSchema = z.object({
+  token: z.string().min(8).max(200),
+  confirm: z.literal(true),
 })
 
 const STAGED_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1012,6 +1024,17 @@ function domainFailure(error: unknown): IpcFailure {
   return { ok: false, code: mapped, message: error instanceof Error ? error.message : '服务处理失败' }
 }
 
+function backupFailure(error: unknown): IpcFailure {
+  if (error instanceof BackupServiceError) {
+    return { ok: false, code: error.code, message: error.message }
+  }
+  return {
+    ok: false,
+    code: 'UNKNOWN',
+    message: error instanceof Error ? `备份或恢复失败：${error.message}` : '备份或恢复失败',
+  }
+}
+
 function aiFailure(error: unknown): IpcFailure {
   if (error instanceof ProviderServiceError) {
     if (error.code === 'validation') return validationFailure(error.message)
@@ -1113,6 +1136,15 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   const pendingOps = deps.pendingOps ?? new PendingOpsServiceImpl(db, write, { now })
   const usage = deps.usage ?? new UsageService(db, { now })
   const extractor = deps.attachmentExtractor ?? new AttachmentExtractService(db, { now })
+  const backup = deps.backupUserDataDir
+    ? new BackupService(db, {
+        userDataDir: deps.backupUserDataDir,
+        appVersion: deps.appVersion ?? '0.0.0',
+        attachmentStagingDir: deps.attachmentStagingDir,
+        now,
+      })
+    : undefined
+  const backupInspectTokens = new Map<string, { path: string; expiresAt: number }>()
   const ai =
     deps.ai ??
     (deps.vault
@@ -4541,6 +4573,67 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         // 设置已持久化；桌面端即时应用失败不应回写数据库失败。
       }
       return ok({})
+    },
+
+    'backup:create': async () => {
+      if (!backup || !deps.pickBackupSavePath) return notAvailable('本地备份不可用')
+      try {
+        const chosen = await deps.pickBackupSavePath(backup.defaultFileName())
+        if (!chosen) return ok({ canceled: true })
+        const target = chosen.toLowerCase().endsWith('.zip') ? chosen : `${chosen}.zip`
+        const summary = await backup.createBackup(target)
+        return ok({ canceled: false, path: target, summary })
+      } catch (error) {
+        return backupFailure(error)
+      }
+    },
+
+    'backup:inspect': async () => {
+      if (!backup || !deps.pickBackupOpenPath) return notAvailable('备份恢复不可用')
+      try {
+        const filePath = await deps.pickBackupOpenPath()
+        if (!filePath) return ok({ canceled: true })
+        const summary = await backup.inspectBackup(filePath)
+        const current = now()
+        for (const [token, entry] of backupInspectTokens) {
+          if (entry.expiresAt <= current) backupInspectTokens.delete(token)
+        }
+        const token = randomUUID()
+        backupInspectTokens.set(token, { path: filePath, expiresAt: current + BACKUP_INSPECT_TTL_MS })
+        return ok({ canceled: false, token, fileName: path.basename(filePath), summary })
+      } catch (error) {
+        return backupFailure(error)
+      }
+    },
+
+    'backup:restore': async (payload) => {
+      if (!backup) return notAvailable('备份恢复不可用')
+      const parsed = parsePayload(backupRestoreSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      const inspected = backupInspectTokens.get(parsed.data.token)
+      backupInspectTokens.delete(parsed.data.token)
+      if (!inspected || inspected.expiresAt <= now()) {
+        return { ok: false, code: 'ACTION_EXPIRED', message: '恢复预览已过期，请重新选择备份文件' }
+      }
+      try {
+        const summary = await backup.stageRestore(inspected.path)
+        return ok({ summary, restartRequired: true })
+      } catch (error) {
+        return backupFailure(error)
+      }
+    },
+
+    'backup:restart': async () => {
+      if (!backup || !deps.backupUserDataDir || !deps.relaunchApp) return notAvailable('应用重启不可用')
+      if (!(await hasPendingRestore(deps.backupUserDataDir))) {
+        return { ok: false, code: 'CONFLICT', message: '没有待应用的恢复，无法重启' }
+      }
+      try {
+        await deps.relaunchApp()
+        return ok({ restarting: true })
+      } catch (error) {
+        return backupFailure(error)
+      }
     },
 
     'app:notify': async (payload) => {
