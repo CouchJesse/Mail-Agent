@@ -256,6 +256,12 @@ async function testSendAndRestart(ctx) {
     'sent',
     '发送记录未进入已发送状态',
   )
+  // 发送成功通知位于右下角，会短暂覆盖写信页的“保存草稿”按钮。
+  await page
+    .locator('[data-sonner-toast]')
+    .filter({ hasText: '邮件已发送' })
+    .first()
+    .waitFor({ state: 'detached', timeout: 15_000 })
 
   await page.keyboard.press('Control+N')
   await page.locator('#compose-to-input').waitFor({ timeout: 15_000 })
