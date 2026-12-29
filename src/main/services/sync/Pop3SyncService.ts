@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3'
 import { classifyConnectError } from '../../../shared/errors'
 import type { Pop3ClientLike } from '../../adapters/pop3/Pop3Client'
 import type { ParseTaskResult } from '../../workers/parse/parseTask'
-import type { MailWriteService } from '../data-access/MailWriteService'
+import { toAttachmentMetadata, type MailWriteService } from '../data-access/MailWriteService'
 import { refreshThread, resolveThread } from './ThreadResolver'
 
 export interface Pop3SyncCredentials { username: string; password: string }
@@ -177,6 +177,7 @@ export class Pop3SyncService {
         sizeBytes: rawBytes,
         degradedFlags: parsed.degradedFlags,
       })
+      this.write.upsertAttachments(messageId, parsed.attachments.map(toAttachmentMetadata))
       this.recordUid(accountId, uid, parsed.messageId ?? null, now)
     })()
     refreshThread(this.db, threadId)

@@ -42,6 +42,30 @@ export interface UpsertMessageInput {
   isHeaderOnly?: boolean; sizeBytes?: number; source?: string; degradedFlags?: string[]
 }
 
+export interface AttachmentMetadataInput {
+  filename: string
+  contentType?: string | null
+  sizeBytes?: number
+  contentId?: string | null
+  isInline?: boolean
+}
+
+export function toAttachmentMetadata(input: {
+  filename: string
+  contentType?: string | null
+  size?: number
+  contentId?: string | null
+  isInline?: boolean
+}): AttachmentMetadataInput {
+  return {
+    filename: input.filename,
+    contentType: input.contentType ?? null,
+    sizeBytes: input.size ?? 0,
+    contentId: input.contentId ?? null,
+    isInline: input.isInline === true,
+  }
+}
+
 export class MailWriteService {
   constructor(private readonly db: Database.Database) {}
 
@@ -104,6 +128,47 @@ export class MailWriteService {
         })
       this.db.prepare('INSERT INTO data_change_log(entity_type, entity_id, change_type, version, created_at) VALUES (?, ?, ?, ?, ?)')
         .run('message', input.id, 'upsert', version, now)
+    })()
+  }
+
+  /**
+   * 保存/刷新邮件附件元数据，保留已有附件的本地状态与已提取文本。
+   * 附件 ID 使用与头部占位一致的消息级确定性编号，正文或附件重新解析后仍可稳定关联。
+   */
+  upsertAttachments(messageId: string, attachments: AttachmentMetadataInput[]): void {
+    if (attachments.length === 0) return
+    const now = Date.now()
+    const existing = this.db
+      .prepare('SELECT id FROM attachments WHERE message_id = ? ORDER BY rowid ASC')
+      .all(messageId) as Array<{ id: string }>
+    const upsert = this.db.prepare(
+      `INSERT INTO attachments(
+          id, message_id, filename, content_type, size_bytes, content_id, is_inline,
+          state, text_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'remote', 'none', ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          filename = excluded.filename,
+          content_type = excluded.content_type,
+          size_bytes = excluded.size_bytes,
+          content_id = excluded.content_id,
+          is_inline = excluded.is_inline,
+          updated_at = excluded.updated_at`,
+    )
+    this.db.transaction(() => {
+      attachments.forEach((attachment, index) => {
+        const id = existing[index]?.id ?? `${messageId}:attachment:${index}`
+        upsert.run(
+          id,
+          messageId,
+          attachment.filename.trim() || '未命名附件',
+          attachment.contentType ?? null,
+          Math.max(0, Math.trunc(attachment.sizeBytes ?? 0)),
+          attachment.contentId ?? null,
+          attachment.isInline ? 1 : 0,
+          now,
+          now,
+        )
+      })
     })()
   }
 

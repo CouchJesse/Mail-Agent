@@ -18,6 +18,7 @@ import { migration0016 } from './0016_account_retention'
 import { migration0017 } from './0017_outbox_client_token'
 import { migration0018 } from './0018_dedupe_sent_copies'
 import { migration0019 } from './0019_ai_local_gateway'
+import { migration0020 } from './0020_attachment_source_hash'
 
 export const migrations: Migration[] = [
   migration0001,
@@ -39,4 +40,5 @@ export const migrations: Migration[] = [
   migration0017,
   migration0018,
   migration0019,
+  migration0020,
 ]

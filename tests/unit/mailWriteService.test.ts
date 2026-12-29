@@ -37,4 +37,50 @@ describe('MailWriteService', () => {
     expect(a).not.toBe(b)
     expect(a).not.toBe(c)
   })
+
+  it('upsertAttachments 以稳定 ID 写入元数据，重复解析不覆盖已有本地状态', () => {
+    svc.upsertMessage({
+      id: 'm-att',
+      accountId: 'a1',
+      folderId: 'f1',
+      threadId: 't1',
+      subject: '附件',
+      bodyText: '正文',
+      attachmentNames: ['a.pdf', 'b.txt'],
+      sentAt: 1,
+      receivedAt: 1,
+    })
+    svc.upsertAttachments('m-att', [
+      { filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 100 },
+      { filename: 'b.txt', contentType: 'text/plain', sizeBytes: 20, contentId: 'cid-b', isInline: true },
+    ])
+    db.prepare("UPDATE attachments SET state = 'local', text_status = 'done' WHERE id = 'm-att:attachment:0'").run()
+    svc.upsertAttachments('m-att', [
+      { filename: 'a-renamed.pdf', contentType: 'application/pdf', sizeBytes: 120 },
+      { filename: 'b.txt', contentType: 'text/plain', sizeBytes: 20 },
+    ])
+    const rows = db
+      .prepare('SELECT id, filename, size_bytes, state, text_status, content_id, is_inline FROM attachments WHERE message_id = ? ORDER BY rowid ASC')
+      .all('m-att')
+    expect(rows).toEqual([
+      {
+        id: 'm-att:attachment:0',
+        filename: 'a-renamed.pdf',
+        size_bytes: 120,
+        state: 'local',
+        text_status: 'done',
+        content_id: null,
+        is_inline: 0,
+      },
+      {
+        id: 'm-att:attachment:1',
+        filename: 'b.txt',
+        size_bytes: 20,
+        state: 'remote',
+        text_status: 'none',
+        content_id: null,
+        is_inline: 0,
+      },
+    ])
+  })
 })

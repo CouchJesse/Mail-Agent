@@ -368,4 +368,46 @@ describe('AttachmentExtractService 文本提取与状态机', () => {
     expect(attachmentRow('att-txt').text_status).toBe('done')
     expect(ftsHitCount('报价单')).toBeGreaterThan(0)
   })
+
+  it('源文件哈希一致时复用落库文本，不重复调用解析器；源内容变化后重新解析', async () => {
+    let workerCalls = 0
+    const service = new AttachmentExtractService(db, {
+      now: () => clock,
+      extractInWorker: async () => {
+        workerCalls += 1
+        return {
+          status: 'done',
+          extractor: 'fake-pdf',
+          text: `PDF 文本 ${workerCalls}`,
+          truncated: false,
+          reason: null,
+          message: null,
+        }
+      },
+    })
+    addAttachment('att-pdf', '合同.pdf', 'application/pdf')
+    const firstBytes = Buffer.from('%PDF-1.7 first')
+    const first = await service.extractAttachment('att-pdf', firstBytes)
+    expect(first.status).toBe('done')
+    expect(first.text).toBe('PDF 文本 1')
+    expect(workerCalls).toBe(1)
+
+    const cached = service.getCachedText('att-pdf', firstBytes)
+    expect(cached).toMatchObject({ status: 'done', extractor: 'fake-pdf', text: 'PDF 文本 1' })
+
+    const second = await service.extractAttachment('att-pdf', firstBytes)
+    expect(second.status).toBe('done')
+    expect(second.text).toBe('PDF 文本 1')
+    expect(second.contentHashChanged).toBe(false)
+    expect(workerCalls).toBe(1)
+
+    expect(service.getCachedText('att-pdf', Buffer.from('%PDF-1.7 changed'))).toBeNull()
+    const third = await service.extractAttachment('att-pdf', Buffer.from('%PDF-1.7 changed'))
+    expect(third.text).toBe('PDF 文本 2')
+    expect(workerCalls).toBe(2)
+    const stored = db
+      .prepare("SELECT source_hash FROM attachment_texts WHERE attachment_id = 'att-pdf'")
+      .get() as { source_hash: string }
+    expect(stored.source_hash).toHaveLength(64)
+  })
 })

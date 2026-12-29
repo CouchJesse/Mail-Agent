@@ -4,6 +4,7 @@ import { runMigrations } from '../../src/main/db/migrate'
 import { migrations } from '../../src/main/db/migrations'
 import { createIpcHandlers, type ImapSyncClientLike } from '../../src/main/ipc/registerHandlers'
 import { MailWriteService } from '../../src/main/services/data-access/MailWriteService'
+import { AttachmentExtractService } from '../../src/main/services/ai/attachmentExtract'
 import { VaultService } from '../../src/main/security/vault'
 import type { RemoteFolder } from '../../src/main/adapters/imap/ImapAdapter'
 
@@ -67,11 +68,24 @@ describe('附件按需下载', () => {
         logoutCount += 1
       },
     })
+    const attachmentExtractor = new AttachmentExtractService(db, {
+      now: () => 1_700_000_000_000,
+      write: new MailWriteService(db),
+      extractInWorker: async () => ({
+        status: 'done',
+        extractor: 'fake-pdf',
+        text: 'PDF 文本',
+        truncated: false,
+        reason: null,
+        message: null,
+      }),
+    })
     handlers = createIpcHandlers(db, {
       vault,
       write: new MailWriteService(db),
       createImapAdapter,
       flushTrigger: { schedule: () => {} },
+      attachmentExtractor,
     })
   })
 
@@ -123,7 +137,7 @@ describe('附件按需下载', () => {
     ).run(accountId)
   }
 
-  it('IMAP 按需拉取原始邮件并返回附件字节，不把附件写入本地缓存', async () => {
+  it('IMAP 按需拉取原始邮件并返回附件字节，落库元数据与提取文本但不保存二进制缓存', async () => {
     const accountId = await saveAccount('imap')
     seedMessage(accountId)
     const result = await handlers['mail:downloadAttachment']({
@@ -140,7 +154,23 @@ describe('附件按需下载', () => {
     expect(Buffer.from(result.attachment.contentBase64, 'base64').equals(attachmentBytes)).toBe(true)
     expect(imapFetches).toEqual([{ folder: 'INBOX', uid: 7 }])
     expect(logoutCount).toBe(1)
-    expect((db.prepare('SELECT COUNT(*) AS c FROM attachments').get() as { c: number }).c).toBe(0)
+    const attachment = db
+      .prepare('SELECT id, filename, state, text_status, local_path FROM attachments WHERE message_id = ?')
+      .get('m-attachment') as
+      | { id: string; filename: string; state: string; text_status: string; local_path: string | null }
+      | undefined
+    expect(attachment).toEqual({
+      id: 'm-attachment:attachment:0',
+      filename: 'report.pdf',
+      state: 'remote',
+      text_status: 'done',
+      local_path: null,
+    })
+    const text = db
+      .prepare("SELECT status, text, extractor, source_hash FROM attachment_texts WHERE attachment_id = 'm-attachment:attachment:0'")
+      .get() as { status: string; text: string; extractor: string; source_hash: string }
+    expect(text).toMatchObject({ status: 'done', text: 'PDF 文本', extractor: 'fake-pdf' })
+    expect(text.source_hash).toHaveLength(64)
   })
 
   it('邮件超出体积上限或不支持 IMAP 时返回明确错误并退出连接', async () => {

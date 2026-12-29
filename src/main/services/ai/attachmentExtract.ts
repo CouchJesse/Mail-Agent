@@ -290,6 +290,15 @@ interface AttachmentTextRow {
   status: string
 }
 
+interface CachedAttachmentTextRow {
+  status: string
+  text: string | null
+  text_len: number
+  extractor: string | null
+  error: string | null
+  source_hash: string | null
+}
+
 export class AttachmentExtractService {
   private readonly parsers: AttachmentParsers
   private readonly now: () => number
@@ -326,14 +335,61 @@ export class AttachmentExtractService {
     this.db.prepare("UPDATE attachments SET text_status = 'queued', updated_at = ? WHERE id = ?").run(now, attachmentId)
   }
 
+  private findCachedText(attachmentId: string, content: Buffer | Uint8Array | string): CachedAttachmentTextRow | null {
+    const row = this.db
+      .prepare(
+        'SELECT status, text, text_len, extractor, error, source_hash FROM attachment_texts WHERE attachment_id = ?',
+      )
+      .get(attachmentId) as CachedAttachmentTextRow | undefined
+    if (!row || row.status !== 'done' || !row.text) return null
+    const sourceHash = createHash('sha256').update(content).digest('hex')
+    return row.source_hash === sourceHash ? row : null
+  }
+
+  /**
+   * 手动预览可使用已落库的文本缓存；缓存只在源文件哈希一致且上次提取成功时命中。
+   * 是否允许把文本用于 AI 分析由 attachment_analysis 设置控制，不阻止人工预览本身。
+   */
+  getCachedText(attachmentId: string, content: Buffer | Uint8Array | string): AttachmentTextResult | null {
+    const row = this.findCachedText(attachmentId, content)
+    if (!row) return null
+    const truncated = row.error === 'truncated' || row.error === 'total_limit'
+    return {
+      status: 'done',
+      extractor: row.extractor ?? 'unknown',
+      text: row.text ?? '',
+      truncated,
+      reason: truncated ? row.error : null,
+      message: null,
+    }
+  }
+
   async extractAttachment(attachmentId: string, content: Buffer | Uint8Array | string): Promise<AttachmentExtractOutcome> {
     const attachment = this.db
       .prepare('SELECT id, message_id, filename, content_type FROM attachments WHERE id = ?')
       .get(attachmentId) as AttachmentRow | undefined
     if (!attachment) throw new Error('附件不存在')
-    this.markQueued(attachmentId)
 
     const enabled = this.isAttachmentAnalysisEnabled()
+    if (enabled) {
+      const cached = this.findCachedText(attachmentId, content)
+      if (cached) {
+        const truncated = cached.error === 'truncated' || cached.error === 'total_limit'
+        return {
+          attachmentId,
+          status: 'done',
+          extractor: cached.extractor ?? 'unknown',
+          text: cached.text ?? '',
+          textLen: cached.text_len,
+          truncated,
+          reason: truncated ? cached.error : null,
+          message: null,
+          contentHashChanged: false,
+        }
+      }
+    }
+    this.markQueued(attachmentId)
+
     let result: AttachmentTextResult
     if (!enabled) {
       result = {
@@ -422,6 +478,7 @@ export class AttachmentExtractService {
       const now = this.now()
       const storedText = status === 'done' && text.length > 0 ? text : null
       const textHash = storedText ? createHash('sha256').update(storedText).digest('hex') : null
+      const sourceHash = createHash('sha256').update(content).digest('hex')
       const errorText =
         status === 'done'
           ? truncated
@@ -431,12 +488,12 @@ export class AttachmentExtractService {
 
       this.db
         .prepare(
-          `INSERT INTO attachment_texts(attachment_id, message_id, status, text, text_len, text_hash, extractor, error, extracted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO attachment_texts(attachment_id, message_id, status, text, text_len, text_hash, extractor, error, extracted_at, source_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(attachment_id) DO UPDATE SET
               message_id = excluded.message_id, status = excluded.status, text = excluded.text,
               text_len = excluded.text_len, text_hash = excluded.text_hash, extractor = excluded.extractor,
-              error = excluded.error, extracted_at = excluded.extracted_at`,
+              error = excluded.error, extracted_at = excluded.extracted_at, source_hash = excluded.source_hash`,
         )
         .run(
           attachmentId,
@@ -448,6 +505,7 @@ export class AttachmentExtractService {
           result.extractor,
           errorText,
           now,
+          sourceHash,
         )
 
       const saved = this.db
@@ -504,7 +562,7 @@ export class AttachmentExtractService {
         }
         this.db
           .prepare(
-            `UPDATE attachment_texts SET status = 'skipped', text = NULL, text_len = 0, text_hash = NULL,
+            `UPDATE attachment_texts SET status = 'skipped', text = NULL, text_len = 0, text_hash = NULL, source_hash = NULL,
                 error = '附件内容分析已关闭', extracted_at = ? WHERE attachment_id = ?`,
           )
           .run(now, row.attachment_id)

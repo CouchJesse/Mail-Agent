@@ -485,6 +485,8 @@ export function ReadingPane({
         return
       }
       const extracted = await invoke('mail:previewAttachmentText', {
+        messageId: email.id,
+        attachmentId: attachment.id,
         filename: fetched.attachment.name,
         contentType: fetched.attachment.contentType,
         contentBase64: fetched.attachment.contentBase64,

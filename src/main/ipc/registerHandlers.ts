@@ -45,7 +45,7 @@ import {
   type BackgroundSyncSchedulerOptions,
 } from '../services/sync/BackgroundSyncScheduler'
 import type { SyncLogEntry } from '../services/sync/SyncLog'
-import { MailWriteService as MailWriteServiceImpl } from '../services/data-access/MailWriteService'
+import { MailWriteService as MailWriteServiceImpl, toAttachmentMetadata } from '../services/data-access/MailWriteService'
 import { SearchService } from '../services/SearchService'
 import type { VaultService } from '../security/vault'
 import type { MailCredentials } from '../adapters/connectivity'
@@ -175,6 +175,8 @@ export interface IpcHandlerDeps {
     input: { filename: string; contentType: string | null; content: Buffer },
     maxChars: number,
   ) => Promise<AttachmentTextResult>
+  // 附件文本落库服务（测试可注入）；默认使用真实 SQLite + worker 实现。
+  attachmentExtractor?: AttachmentExtractService
   // 桌面端设置生效回调（例如开机启动需要立即调用 Electron 登录项 API）
   onSettingChanged?: (key: string, value: unknown) => void
 }
@@ -421,6 +423,10 @@ const attachmentPreviewTextSchema = z.object({
     .min(1)
     .max(ATTACHMENT_PREVIEW_BASE64_MAX)
     .regex(/^[A-Za-z0-9+/]+={0,2}$/, '附件内容不是有效的 Base64'),
+  messageId: z.string().min(1).max(200).optional(),
+  attachmentId: z.string().min(1).max(300).optional(),
+}).refine((value) => (!value.messageId && !value.attachmentId) || Boolean(value.messageId && value.attachmentId), {
+  message: '附件归属信息不完整',
 })
 
 const STAGED_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1106,7 +1112,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   const outbox = deps.outbox ?? new OutboxServiceImpl(db, { now })
   const pendingOps = deps.pendingOps ?? new PendingOpsServiceImpl(db, write, { now })
   const usage = deps.usage ?? new UsageService(db, { now })
-  const extractor = new AttachmentExtractService(db, { now })
+  const extractor = deps.attachmentExtractor ?? new AttachmentExtractService(db, { now })
   const ai =
     deps.ai ??
     (deps.vault
@@ -1714,6 +1720,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         sizeBytes: raw.length,
         degradedFlags: parsed.degradedFlags,
       })
+      write.upsertAttachments(detail.id, parsed.attachments.map(toAttachmentMetadata))
       db.prepare('UPDATE messages SET body_loaded = 1 WHERE id = ?').run(detail.id)
       // 正文到位后再次执行自动规则（命中记录保证幂等），并为尚未分类的邮件补入标签队列。
       processNewMessages(detail.account_id, [detail.id])
@@ -2939,24 +2946,40 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         | undefined
       if (!row) return notFoundFailure('邮件不存在')
 
-      // 头部占位附件 id 形如 messageId:attachment:index；数据库附件行则按文件名匹配解析结果。
+      // 头部占位附件 id 形如 messageId:attachment:index；已落库附件优先按行序定位，
+      // 这样即使存在同名附件也能保持与解析结果的稳定对应。
       const prefix = `${row.id}:attachment:`
+      const attachmentRows = db
+        .prepare('SELECT id, filename FROM attachments WHERE message_id = ? ORDER BY rowid ASC')
+        .all(row.id) as Array<{ id: string; filename: string }>
       let index = -1
       let wantedName: string | null = null
       if (attachmentId.startsWith(prefix)) {
         const parsedIndex = Number(attachmentId.slice(prefix.length))
         if (Number.isInteger(parsedIndex) && parsedIndex >= 0) index = parsedIndex
       } else {
-        const attachmentRow = db
-          .prepare('SELECT filename FROM attachments WHERE id = ? AND message_id = ?')
-          .get(attachmentId, row.id) as { filename: string } | undefined
-        if (attachmentRow) wantedName = attachmentRow.filename
+        const storedIndex = attachmentRows.findIndex((item) => item.id === attachmentId)
+        if (storedIndex >= 0) {
+          index = storedIndex
+        } else {
+          const attachmentRow = db
+            .prepare('SELECT filename FROM attachments WHERE id = ? AND message_id = ?')
+            .get(attachmentId, row.id) as { filename: string } | undefined
+          if (attachmentRow) wantedName = attachmentRow.filename
+        }
       }
       if (index < 0 && !wantedName) return notFoundFailure('附件不存在')
 
       const account = getAccountRow(row.account_id)
       const pickAttachment = (
-        attachments: Array<{ filename: string; contentType: string; content: Buffer }>,
+        attachments: Array<{
+          filename: string
+          contentType: string
+          size: number
+          content: Buffer
+          contentId?: string
+          isInline: boolean
+        }>,
       ) =>
         index >= 0
           ? attachments[index]
@@ -2970,6 +2993,43 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
             contentBase64: target.content.toString('base64'),
           },
         })
+
+      const persistAttachmentData = async (
+        parsedAttachments: Array<{
+          filename: string
+          contentType: string
+          size: number
+          content: Buffer
+          contentId?: string
+          isInline: boolean
+        }>,
+        target: {
+          filename: string
+          contentType: string
+          size: number
+          content: Buffer
+          contentId?: string
+          isInline: boolean
+        },
+      ) => {
+        try {
+          write.upsertAttachments(row.id, parsedAttachments.map(toAttachmentMetadata))
+          const storedRows = db
+            .prepare('SELECT id, filename FROM attachments WHERE message_id = ? ORDER BY rowid ASC')
+            .all(row.id) as Array<{ id: string; filename: string }>
+          const targetIndex = parsedAttachments.indexOf(target)
+          const stored =
+            (targetIndex >= 0 ? storedRows[targetIndex] : undefined) ??
+            storedRows.find((item) => item.id === attachmentId) ??
+            storedRows.find((item) => item.filename === target.filename)
+          if (stored) {
+            await extractor.extractAttachment(stored.id, target.content)
+          }
+        } catch {
+          // 文本提取是下载后的附加缓存；即使失败也保留原始附件下载能力。
+        }
+        return attachmentResponse(target)
+      }
 
       // POP3 同步不落盘附件二进制；下载时用持久化的 UIDL 重新定位服务器副本并重取原邮件。
       // 若原邮件已按保留策略从服务器删除，则无法恢复附件，明确报错而不伪造本地缓存。
@@ -3014,7 +3074,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
           if (!target) {
             return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
           }
-          return attachmentResponse(target)
+          return await persistAttachmentData(parsedMail.attachments, target)
         } catch (error) {
           return {
             ok: false,
@@ -3059,7 +3119,7 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         if (!target) {
           return { ok: false, code: 'NOT_FOUND', message: '附件不存在或服务器上的邮件内容已变化' }
         }
-        return attachmentResponse(target)
+        return await persistAttachmentData(parsedMail.attachments, target)
       } catch (error) {
         return {
           ok: false,
@@ -3078,6 +3138,26 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
       if (content.byteLength === 0) return validationFailure('附件内容为空，无法预览')
       if (content.byteLength > MAX_ATTACHMENT_INPUT_BYTES) {
         return { ok: false, code: 'INPUT_TOO_LARGE', message: '附件超过 10MB 解析上限，无法内联预览，请下载后打开' }
+      }
+      if (parsed.data.messageId && parsed.data.attachmentId) {
+        const owned = db
+          .prepare('SELECT id FROM attachments WHERE id = ? AND message_id = ?')
+          .get(parsed.data.attachmentId, parsed.data.messageId) as { id: string } | undefined
+        if (!owned) return notFoundFailure('附件不存在或不属于该邮件')
+        const cached = extractor.getCachedText(owned.id, content)
+        if (cached) {
+          const text =
+            cached.text.length > ATTACHMENT_PREVIEW_MAX_CHARS
+              ? cached.text.slice(0, ATTACHMENT_PREVIEW_MAX_CHARS)
+              : cached.text
+          return ok({
+            result: {
+              ...cached,
+              text,
+              truncated: cached.truncated || text.length < cached.text.length,
+            },
+          })
+        }
       }
       try {
         const extract = deps.previewAttachmentText ?? ((input, maxChars) => runExtractInWorker(input, maxChars))
