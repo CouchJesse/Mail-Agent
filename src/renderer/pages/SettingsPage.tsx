@@ -2357,7 +2357,7 @@ export function SettingsPage() {
                       <p>Mail Agent {desktopInfo?.version ?? '—'} 采用 MIT 许可；第三方生产依赖的许可证清单随安装包提供。</p>
                       <p className="font-mono">本地数据目录：%APPDATA%\MailAgent\</p>
                       <p>邮件数据库除凭据外为明文存储，依赖 Windows 账户与磁盘保护。</p>
-                      <p>同步与回写日志按天保存并自动保留 7 天；诊断包导出与手动清理尚未提供。</p>
+                      <p>同步与回写日志按天保存并自动保留 7 天；诊断包导出与手动清理可在「隐私与安全 → 日志与诊断」或「关于」中执行。</p>
                       <Button
                         variant="outline"
                         size="sm"

@@ -22,6 +22,7 @@ describe('日志与诊断 UI 接线', () => {
     expect(settings).not.toContain('导出诊断包（开发中）')
     expect(settings).not.toContain('清除日志（开发中）')
     expect(settings).not.toContain('诊断包导出与日志清理入口尚未提供')
+    expect(settings).not.toContain('诊断包导出与手动清理尚未提供')
   })
 
   it('桌面端注入日志目录打开与诊断包保存回调', () => {
