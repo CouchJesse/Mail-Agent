@@ -23,11 +23,13 @@ afterEach(() => {
 })
 
 describe('账号配置错误回归', () => {
-  it('生产桌面端已创建并注入默认连通性测试器', () => {
+  it('生产桌面端默认创建连通性测试器，并允许 E2E 注入测试实现', () => {
     const desktopApp = readFileSync(path.join(root, 'src/main/desktopApp.ts'), 'utf8')
     expect(desktopApp).toContain("import('./connectivityFactory')")
     expect(desktopApp).toContain('createDefaultConnectivityTester()')
-    expect(desktopApp).toMatch(/connectivity:\s*createDefaultConnectivityTester\(\)/)
+    expect(desktopApp).toMatch(
+      /connectivity:\s*options\.connectivity\s*\?\?\s*createDefaultConnectivityTester\(\)/,
+    )
   })
 
   it('未注入 connectivity 时返回原始故障：NOT_AVAILABLE / 连通性测试不可用', async () => {

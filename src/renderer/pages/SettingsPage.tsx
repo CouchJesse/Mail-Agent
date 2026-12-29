@@ -956,9 +956,7 @@ export function SettingsPage() {
   async function checkUpdate() {
     if (updateChecking) return
     if (!hasDesktopBridge()) {
-      toast.info(
-        `当前为浏览器预览模式 v${desktopInfo?.version ?? '0.1.0'}，请通过 GitHub 仓库 CouchJesse/Mail-Agent 检查后续版本`
-      )
+      toast.info('当前为浏览器预览模式，不支持检查更新；请在桌面端通过 GitHub 仓库检查后续版本')
       return
     }
     setUpdateChecking(true)

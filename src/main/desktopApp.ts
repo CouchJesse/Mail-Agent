@@ -34,6 +34,8 @@ import { DB_FILE_NAME } from '../shared/app'
 import type { EmlOpenPayload, PrintEmailRequest, PrintEmailResponse } from '../shared/ipcContracts'
 import type { CalendarReminder } from '../shared/p6Contracts'
 import type { UpdateCheckResult } from '../shared/updateContracts'
+import type { SmtpSenderConfig, SmtpTransportLike } from './adapters/smtp/SmtpSender'
+import type { ConnectivityTesterLike } from './ipc/registerHandlers'
 import { findEmlArgument, readEmlPayload } from './emlFile'
 import { createIpcSenderGuard, isAllowedRendererUrl } from './ipc/senderGuard'
 import { createFileSyncLog } from './services/sync/SyncLog'
@@ -66,6 +68,14 @@ export interface CaptureHooks {
   prepareWindow(win: BrowserWindow): void
   run(win: BrowserWindow, consoleErrors: ConsoleError[]): Promise<void>
   onStartupError(message: string, error: unknown): void
+}
+
+export interface DesktopStartOptions {
+  userDataDir?: string
+  disableSingleInstanceLock?: boolean
+  disableBackgroundJobs?: boolean
+  createSmtpTransport?: (config: SmtpSenderConfig) => SmtpTransportLike
+  connectivity?: ConnectivityTesterLike
 }
 
 let captureHooks: CaptureHooks | null = null
@@ -254,7 +264,7 @@ function flushPendingEml(): void {
   void openEmlFile(filePath)
 }
 
-export function startDesktopApp(capture?: CaptureHooks): void {
+export function startDesktopApp(capture?: CaptureHooks, options: DesktopStartOptions = {}): void {
 captureHooks = capture ?? null
 
 protocol.registerSchemesAsPrivileged([
@@ -263,9 +273,9 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 app.setName(APP_NAME)
-app.setPath('userData', path.join(app.getPath('appData'), 'MailAgent'))
+app.setPath('userData', options.userDataDir ?? path.join(app.getPath('appData'), 'MailAgent'))
 
-if (!captureHooks) {
+if (!captureHooks && !options.disableSingleInstanceLock) {
   const gotLock = app.requestSingleInstanceLock()
   if (!gotLock) {
     app.quit()
@@ -452,7 +462,7 @@ async function readThirdPartyNotices(): Promise<string> {
   return fs.promises.readFile(filePath, 'utf8')
 }
 
-async function setupIpc(): Promise<void> {
+async function setupIpc(options: DesktopStartOptions = {}): Promise<void> {
   const [
     { openDatabase },
     { registerHandlers },
@@ -496,7 +506,8 @@ async function setupIpc(): Promise<void> {
     validateSender: validateIpcSender,
     openExternal: (url) => shell.openExternal(url),
     vault: new VaultService(db, crypto),
-    connectivity: createDefaultConnectivityTester(),
+    connectivity: options.connectivity ?? createDefaultConnectivityTester(),
+    ...(options.createSmtpTransport ? { createSmtpTransport: options.createSmtpTransport } : {}),
     attachmentStagingDir: path.join(app.getPath('userData'), 'attachment-staging'),
     onSettingChanged: (key, value) => {
       if (key === 'shell.autoLaunch') applyAutoLaunch(value === true)
@@ -597,11 +608,11 @@ async function setupIpc(): Promise<void> {
     printEmail,
     readThirdPartyNotices,
     // 发件箱调度：定时推进 scheduled/retry_wait；崩溃滞留的 sending 转为 maybe_sent 等待人工确认
-    outboxScheduler: {},
+    ...(options.disableBackgroundJobs ? {} : { outboxScheduler: {} }),
     // 后台收信与待回写重试：托盘常驻时也按间隔检查新邮件并触发系统通知
-    backgroundSync: {},
+    ...(options.disableBackgroundJobs ? {} : { backgroundSync: {} }),
     // 日历提醒：到点通过系统通知展示，并按 occurrenceKey+remindAt 持久化去重
-    reminderScheduler: {},
+    ...(options.disableBackgroundJobs ? {} : { reminderScheduler: {} }),
     notifyCalendarReminder,
     emitAgentEvent: (event) => {
       const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
@@ -727,7 +738,7 @@ app.whenReady().then(async () => {
 
   // 本地数据库/Vault/IPC 初始化失败时 fail-closed，避免以“看似可用但保护缺失”的状态进入主界面
   try {
-    await setupIpc()
+    await setupIpc(options)
   } catch (error) {
     failStartup('本地数据服务初始化失败', error)
     return

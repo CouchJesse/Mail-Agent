@@ -38,6 +38,9 @@ files:
   - '!components.json'
   - '!.oxlintrc.json'
   - '!index.html'
+  - '!out/main/capture.cjs'
+  - '!out/main/e2e.cjs'
+  - '!out/e2e-app/**'
 extraMetadata:
   main: out/main/index.cjs
 npmRebuild: false

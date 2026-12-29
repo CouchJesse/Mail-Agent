@@ -1,0 +1,24 @@
+From fixture.sender@example.test Mon Dec 28 09:00:00 2026
+From: "Fixture Sender" <fixture.sender@example.test>
+To: "Fixture Recipient" <fixture.recipient@example.test>
+Subject: =?UTF-8?B?5ZCI5oiQ6YKu5Lu277yaTUJPWCDnrKzkuIDlsIE=?=
+Date: Mon, 28 Dec 2026 09:00:00 +0800
+Message-ID: <fixture-mbox-1@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+这是 MBOX 合成样本的第一封邮件。
+
+From fixture.sender@example.test Mon Dec 28 10:00:00 2026
+From: "Fixture Sender" <fixture.sender@example.test>
+To: "Fixture Recipient" <fixture.recipient@example.test>
+Subject: =?UTF-8?B?5ZCI5oiQ6YKu5Lu277yaTUJPWCDnrKzkuozlsIE=?=
+Date: Mon, 28 Dec 2026 10:00:00 +0800
+Message-ID: <fixture-mbox-2@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+这是 MBOX 合成样本的第二封邮件。
+

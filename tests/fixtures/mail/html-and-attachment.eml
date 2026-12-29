@@ -1,0 +1,29 @@
+From: "Fixture Sender" <fixture.sender@example.test>
+To: "Fixture Recipient" <fixture.recipient@example.test>
+Subject: =?UTF-8?B?5ZCI5oiQ6YKu5Lu277yaSFRNTCDkuI7pmYTku7Y=?=
+Date: Mon, 28 Dec 2026 10:00:00 +0800
+Message-ID: <fixture-html-attachment-1@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="fixture-mail-boundary"
+
+This is a multi-part message in MIME format.
+
+--fixture-mail-boundary
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<!doctype html>
+<html>
+  <body>
+    <p>这是一封包含 HTML 正文与 CSV 附件的合成邮件。</p>
+  </body>
+</html>
+
+--fixture-mail-boundary
+Content-Type: text/csv; name="fixture-items.csv"
+Content-Disposition: attachment; filename="fixture-items.csv"
+Content-Transfer-Encoding: base64
+
+aXRlbSxhbW91bnQKaXRlbS0xLDEwMAppdGVtLTIsMjAwCg==
+--fixture-mail-boundary--
+
