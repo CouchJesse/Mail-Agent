@@ -100,6 +100,7 @@ release/         本地打包产物（不提交，忽略）
 
 ## 开发约定
 
+- 当前活跃功能开发规划见 [Mail Agent 后续功能实现与版本开发规划（2026-12-29）](doc/development/dev_feature-development-plan-20261229.md)；上一轮审计修复与验证状态见[修复记录](doc/development/dev_audit-remediation-log-20261228.md)。
 - 所有外部输入在 IPC 边界用 zod 校验；主进程服务返回结构化错误。
 - 生产渲染层不得静态引入 mock 数据；`npm run check:dist` 会扫描演示数据与敏感标记。
 - 提交前请执行 `npm run verify`；CI 会对每个 PR 执行同样门禁与生产依赖审计。
