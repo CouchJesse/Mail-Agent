@@ -46,12 +46,24 @@ npm run dev
 | `npm run lint` | oxlint 静态检查 |
 | `npm test` | Vitest 单元/集成测试 |
 | `npm run build` | 生产渲染层 + 主进程 + `check:dist` 安全扫描 |
-| `npm run verify` | typecheck + lint + test + build + 许可清单同步校验聚合门禁 |
+| `npm run verify` | typecheck + lint + test + 版本源校验 + build + 许可清单同步校验聚合门禁 |
+| `npm run test:e2e` | 构建真实桌面入口并用隔离 `userData` 运行 Electron 冒烟（需要 Electron 可运行环境） |
+| `npm run check:version` | 校验 package/lock、应用版本读取、README 与安装包命名规则一致 |
 | `npm run audit:prod` | 仅生产依赖的高危漏洞审计 |
 | `npm run notices:generate` | 更新 `THIRD_PARTY_NOTICES.md` 第三方许可清单 |
 | `npm run notices:check` | 校验许可清单与当前生产依赖一致 |
 | `npm run dist:win` / `npm run release:win` | 先执行完整门禁，再打 Windows NSIS 安装包到 `release/` |
 | `npm run rebuild:native` | 为 Electron 重新编译 `better-sqlite3` |
+
+### 真实模式 Electron E2E
+
+`npm run test:e2e` 会构建生产渲染层与独立 E2E 主进程入口，再使用开发依赖 `playwright-core` 驱动已安装的 Electron（不下载浏览器）：
+
+1. 空 `userData` 启动，检查无账号引导、添加账号对话框与应用内版本号。
+2. 种子数据库启动，检查邮件列表、会话阅读区和正文。
+3. 在真实“添加账号”对话框中填写假账号并完成连接测试与保存；随后使用真实写信界面发送邮件（仅注入可控 SMTP 传输，避免真实投递）、保存草稿，关闭应用后用同一 `userData` 重启并恢复已发送记录与草稿。
+
+测试使用临时用户数据目录并在结束后清理，不连接真实邮箱、真实 AI 服务或外部 DAV。失败时的截图、控制台错误、应用日志与失败摘要写入 `test-results/e2e/`，该目录已被 `.gitignore` 排除，不得提交。通过条件只代表 W0 冒烟基线通过，不等同于真实账号、真实模型、安装/卸载、托盘或性能验收；完整分工见[验收矩阵](doc/development/dev_acceptance-matrix-20261229.md)。
 
 ## 数据与隐私
 
@@ -105,6 +117,7 @@ release/         本地打包产物（不提交，忽略）
 ## 开发约定
 
 - 当前活跃功能开发规划见 [Mail Agent 后续功能实现与版本开发规划（2026-12-29）](doc/development/dev_feature-development-plan-20261229.md)；上一轮审计修复与验证状态见[修复记录](doc/development/dev_audit-remediation-log-20261228.md)。
+- PRD 第 13 章逐项验收分工与当前证据缺口见[验收矩阵](doc/development/dev_acceptance-matrix-20261229.md)；涉及 UI/窗口/协议链路的改动除 `npm run verify` 外应运行 `npm run test:e2e` 或记录人工验收理由。
 - 所有外部输入在 IPC 边界用 zod 校验；主进程服务返回结构化错误。
 - 生产渲染层不得静态引入 mock 数据；`npm run check:dist` 会扫描演示数据与敏感标记。
 - 提交前请执行 `npm run verify`；CI 会对每个 PR 执行同样门禁与生产依赖审计。
