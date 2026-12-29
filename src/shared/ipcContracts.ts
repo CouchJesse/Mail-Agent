@@ -25,6 +25,7 @@ import type {
   BackupRestoreResponse,
 } from './backupContracts'
 import type { DiagnosticsClearResult, DiagnosticsExportResponse } from './diagnosticsContracts'
+import type { FeedbackEntryDto, FeedbackExportDto } from './feedbackContracts'
 
 export type { ConnectivityResult, SearchItem, SearchResult }
 export type * from './aiContracts'
@@ -32,6 +33,7 @@ export type * from './agentContracts'
 export type * from './updateContracts'
 export type * from './backupContracts'
 export type * from './diagnosticsContracts'
+export type * from './feedbackContracts'
 
 export type IpcErrorCode =
   | 'NOT_AVAILABLE'
@@ -660,6 +662,10 @@ export interface IpcResponseMap {
   'todos:delete': IpcResult<{ deleted: boolean }>
   'settings:get': IpcResult<SettingsGetResponse>
   'settings:set': IpcResult
+  'feedback:submit': IpcResult<{ entry: FeedbackEntryDto }>
+  'feedback:list': IpcResult<{ entries: FeedbackEntryDto[] }>
+  'feedback:delete': IpcResult<{ deleted: boolean }>
+  'feedback:export': IpcResult<FeedbackExportDto>
   'backup:create': IpcResult<BackupCreateResponse>
   'backup:inspect': IpcResult<BackupInspectResponse>
   'backup:restore': IpcResult<BackupRestoreResponse>

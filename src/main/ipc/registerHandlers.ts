@@ -50,6 +50,7 @@ import { SearchService } from '../services/SearchService'
 import { BackupService, BackupServiceError, hasPendingRestore } from '../services/backup/BackupService'
 import { DataClearService, hasPendingDataClear } from '../services/backup/DataClearService'
 import { DiagnosticsService } from '../services/diagnostics/DiagnosticsService'
+import { FeedbackService, FEEDBACK_LIST_MAX } from '../services/feedback/FeedbackService'
 import type { VaultService } from '../security/vault'
 import type { MailCredentials } from '../adapters/connectivity'
 import { ProviderService, ProviderServiceError } from '../services/ai/providerService'
@@ -63,6 +64,13 @@ import {
 } from '../services/ai/attachmentExtract'
 import { runExtractInWorker } from '../services/ai/extractWorkerRunner'
 import type { AiSettingKey } from '../../shared/aiContracts'
+import {
+  FEEDBACK_CATEGORIES,
+  FEEDBACK_DETAIL_MAX,
+  FEEDBACK_MODULES,
+  FEEDBACK_SEVERITIES,
+  FEEDBACK_TITLE_MAX,
+} from '../../shared/feedbackContracts'
 import type {
   AgentEvent,
   AgentScope,
@@ -444,6 +452,19 @@ const BACKUP_INSPECT_TTL_MS = 10 * 60_000
 const backupRestoreSchema = z.object({
   token: z.string().min(8).max(200),
   confirm: z.literal(true),
+})
+const feedbackSubmitSchema = z.object({
+  category: z.enum(FEEDBACK_CATEGORIES),
+  module: z.enum(FEEDBACK_MODULES),
+  severity: z.enum(FEEDBACK_SEVERITIES),
+  title: z.string().trim().min(1).max(FEEDBACK_TITLE_MAX),
+  detail: z.string().trim().min(1).max(FEEDBACK_DETAIL_MAX),
+})
+const feedbackListSchema = z.object({
+  limit: z.number().int().min(1).max(FEEDBACK_LIST_MAX).optional(),
+})
+const feedbackDeleteSchema = z.object({
+  id: z.string().min(1).max(200),
 })
 
 const STAGED_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1183,6 +1204,10 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         now,
       })
     : undefined
+  const feedback = new FeedbackService(db, {
+    appVersion: deps.appVersion ?? '0.0.0',
+    now,
+  })
   const backupInspectTokens = new Map<string, { path: string; expiresAt: number }>()
   const ai =
     deps.ai ??
@@ -4612,6 +4637,56 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         // 设置已持久化；桌面端即时应用失败不应回写数据库失败。
       }
       return ok({})
+    },
+
+    'feedback:submit': async (payload) => {
+      const parsed = parsePayload(feedbackSubmitSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      try {
+        return ok({ entry: feedback.submit(parsed.data) })
+      } catch (error) {
+        return validationFailure(error instanceof Error ? error.message : '提交反馈失败')
+      }
+    },
+
+    'feedback:list': async (payload) => {
+      const parsed = parsePayload(feedbackListSchema, payload ?? {})
+      if (!parsed.ok) return parsed.failure
+      try {
+        return ok({ entries: feedback.list(parsed.data.limit) })
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `读取反馈记录失败：${error.message}` : '读取反馈记录失败',
+        }
+      }
+    },
+
+    'feedback:delete': async (payload) => {
+      const parsed = parsePayload(feedbackDeleteSchema, payload)
+      if (!parsed.ok) return parsed.failure
+      try {
+        return ok({ deleted: feedback.delete(parsed.data.id) })
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `删除反馈记录失败：${error.message}` : '删除反馈记录失败',
+        }
+      }
+    },
+
+    'feedback:export': async () => {
+      try {
+        return ok(feedback.exportMarkdown())
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'UNKNOWN',
+          message: error instanceof Error ? `导出反馈失败：${error.message}` : '导出反馈失败',
+        }
+      }
     },
 
     'backup:create': async () => {

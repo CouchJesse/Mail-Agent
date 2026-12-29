@@ -19,6 +19,7 @@ import { migration0017 } from './0017_outbox_client_token'
 import { migration0018 } from './0018_dedupe_sent_copies'
 import { migration0019 } from './0019_ai_local_gateway'
 import { migration0020 } from './0020_attachment_source_hash'
+import { migration0021 } from './0021_feedback_entries'
 
 export const migrations: Migration[] = [
   migration0001,
@@ -41,4 +42,5 @@ export const migrations: Migration[] = [
   migration0018,
   migration0019,
   migration0020,
+  migration0021,
 ]

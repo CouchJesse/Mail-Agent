@@ -14,6 +14,7 @@ import {
   KeyRoundIcon,
   LayoutGridIcon,
   MailIcon,
+  MessageSquareIcon,
   PaletteIcon,
   PencilIcon,
   PlusIcon,
@@ -75,6 +76,7 @@ import { AddAccountDialog } from '@/components/shared/AddAccountDialog'
 import { StatusDot, statusMeta } from '@/components/shared/bits'
 import { AiPrivacyDialog, AiSettingsPanel } from '@/components/settings/AiSettingsPanel'
 import { AccountDataManager } from '@/components/settings/AccountDataManager'
+import { FeedbackPanel } from '@/components/settings/FeedbackPanel'
 import { RulesManager } from '@/components/rules/RulesManager'
 import { useMailStore } from '@/stores/mailStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -135,6 +137,7 @@ const navGroups = [
     label: '系统',
     items: [
       { id: 'data', name: '数据管理', icon: DatabaseIcon },
+      { id: 'feedback', name: '反馈', icon: MessageSquareIcon },
       { id: 'about', name: '关于', icon: InfoIcon },
     ],
   },
@@ -149,6 +152,7 @@ const sectionMeta: Record<string, { title: string; desc: string }> = {
   ai: { title: 'AI 服务与任务路由', desc: 'AI 服务配置、模型、任务路由、用量与费用、本地脱敏与隐私说明。' },
   privacy: { title: '隐私与安全', desc: 'AI 数据边界、本地脱敏、凭据存储、日志与诊断。' },
   data: { title: '数据管理', desc: '本地存储占用、备份与恢复、导入导出与数据清除。' },
+  feedback: { title: '反馈', desc: '提交本地功能反馈、异常问题与优化建议，并查看、复制或导出反馈记录。' },
   about: { title: '关于', desc: '版本信息、更新、开源许可与诊断工具。' },
 }
 
@@ -2108,6 +2112,8 @@ export function SettingsPage() {
                 </>
               )}
 
+              {currentSection === 'feedback' && <FeedbackPanel />}
+
               {currentSection === 'data' && (
                 <>
                   <div className="grid gap-3 sm:grid-cols-3">
@@ -2277,6 +2283,14 @@ export function SettingsPage() {
                         <Button size="sm" onClick={() => void checkUpdate()} disabled={updateChecking}>
                           <RefreshCwIcon data-icon="inline-start" />
                           {updateChecking ? '检查中…' : '检查更新'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => navigate('/settings/feedback')}
+                        >
+                          <MessageSquareIcon data-icon="inline-start" />
+                          提交反馈
                         </Button>
                         <Button
                           variant="outline"
@@ -2908,7 +2922,7 @@ export function SettingsPage() {
                 <TriangleAlertIcon />
                 <AlertTitle>此操作不可恢复</AlertTitle>
                 <AlertDescription>
-                  将删除邮件数据库与索引、附件提取缓存、草稿暂存附件、规则、模板、签名、联系人、日历、待办、AI
+                  将删除邮件数据库与索引、附件提取缓存、草稿暂存附件、规则、模板、签名、联系人、日历、待办、应用内反馈、AI
                   配置、隐私确认、同步日志、已下载更新包、未应用的恢复暂存，以及全部账号密码、OAuth 令牌、AI API
                   Key 等凭据。保存在其他目录的备份 ZIP 与应用框架自身的 Chromium 缓存（不含邮件数据）不会被删除；建议先创建备份。
                 </AlertDescription>
