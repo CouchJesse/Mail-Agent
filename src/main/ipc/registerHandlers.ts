@@ -48,6 +48,7 @@ import type { SyncLogEntry } from '../services/sync/SyncLog'
 import { MailWriteService as MailWriteServiceImpl, toAttachmentMetadata } from '../services/data-access/MailWriteService'
 import { SearchService } from '../services/SearchService'
 import { BackupService, BackupServiceError, hasPendingRestore } from '../services/backup/BackupService'
+import { DataClearService, hasPendingDataClear } from '../services/backup/DataClearService'
 import type { VaultService } from '../security/vault'
 import type { MailCredentials } from '../adapters/connectivity'
 import { ProviderService, ProviderServiceError } from '../services/ai/providerService'
@@ -178,7 +179,8 @@ export interface IpcHandlerDeps {
   ) => Promise<AttachmentTextResult>
   // 附件文本落库服务（测试可注入）；默认使用真实 SQLite + worker 实现。
   attachmentExtractor?: AttachmentExtractService
-  backupUserDataDir?: string
+  // 应用自有数据根目录：备份恢复、数据清除与重启流程共用。
+  appDataDir?: string
   appVersion?: string
   pickBackupSavePath?: (defaultFileName: string) => Promise<string | null>
   pickBackupOpenPath?: () => Promise<string | null>
@@ -1035,6 +1037,17 @@ function backupFailure(error: unknown): IpcFailure {
   }
 }
 
+function dataClearFailure(error: unknown): IpcFailure {
+  if (error instanceof BackupServiceError) {
+    return { ok: false, code: error.code, message: error.message }
+  }
+  return {
+    ok: false,
+    code: 'UNKNOWN',
+    message: error instanceof Error ? `数据清除失败：${error.message}` : '数据清除失败',
+  }
+}
+
 function aiFailure(error: unknown): IpcFailure {
   if (error instanceof ProviderServiceError) {
     if (error.code === 'validation') return validationFailure(error.message)
@@ -1136,12 +1149,19 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
   const pendingOps = deps.pendingOps ?? new PendingOpsServiceImpl(db, write, { now })
   const usage = deps.usage ?? new UsageService(db, { now })
   const extractor = deps.attachmentExtractor ?? new AttachmentExtractService(db, { now })
-  const backup = deps.backupUserDataDir
+  const backup = deps.appDataDir
     ? new BackupService(db, {
-        userDataDir: deps.backupUserDataDir,
+        userDataDir: deps.appDataDir,
         appVersion: deps.appVersion ?? '0.0.0',
         attachmentStagingDir: deps.attachmentStagingDir,
         now,
+      })
+    : undefined
+  const dataClear = deps.appDataDir
+    ? new DataClearService(db, {
+        userDataDir: deps.appDataDir,
+        now,
+        extractor,
       })
     : undefined
   const backupInspectTokens = new Map<string, { path: string; expiresAt: number }>()
@@ -4624,8 +4644,8 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
     },
 
     'backup:restart': async () => {
-      if (!backup || !deps.backupUserDataDir || !deps.relaunchApp) return notAvailable('应用重启不可用')
-      if (!(await hasPendingRestore(deps.backupUserDataDir))) {
+      if (!backup || !deps.appDataDir || !deps.relaunchApp) return notAvailable('应用重启不可用')
+      if (!(await hasPendingRestore(deps.appDataDir))) {
         return { ok: false, code: 'CONFLICT', message: '没有待应用的恢复，无法重启' }
       }
       try {
@@ -4633,6 +4653,49 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         return ok({ restarting: true })
       } catch (error) {
         return backupFailure(error)
+      }
+    },
+
+    'data:clearAttachmentCache': async () => {
+      if (!dataClear) return notAvailable('附件缓存清理不可用')
+      try {
+        return ok({ clearedTexts: dataClear.clearAttachmentCache() })
+      } catch (error) {
+        return dataClearFailure(error)
+      }
+    },
+
+    'data:clearCredentials': async () => {
+      if (!dataClear) return notAvailable('凭据清除不可用')
+      try {
+        return ok(dataClear.clearAllCredentials())
+      } catch (error) {
+        return dataClearFailure(error)
+      }
+    },
+
+    'data:clearAll': async () => {
+      if (!dataClear) return notAvailable('全部数据清除不可用')
+      try {
+        const result = await dataClear.stageClearAll()
+        return ok({ restartRequired: result.restartRequired })
+      } catch (error) {
+        return dataClearFailure(error)
+      }
+    },
+
+    'app:restart': async () => {
+      if (!deps.relaunchApp || !deps.appDataDir) return notAvailable('应用重启不可用')
+      const pending =
+        (await hasPendingRestore(deps.appDataDir)) || (await hasPendingDataClear(deps.appDataDir))
+      if (!pending) {
+        return { ok: false, code: 'CONFLICT', message: '没有待应用的恢复或清除操作' }
+      }
+      try {
+        await deps.relaunchApp()
+        return ok({ restarting: true })
+      } catch (error) {
+        return dataClearFailure(error)
       }
     },
 

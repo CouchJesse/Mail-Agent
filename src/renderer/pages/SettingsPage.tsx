@@ -241,6 +241,9 @@ export function SettingsPage() {
     fileName: string
     summary: BackupSummaryDto
   } | null>(null)
+  const [clearDialog, setClearDialog] = useState<'cache' | 'credentials' | 'all' | null>(null)
+  const [clearConfirmText, setClearConfirmText] = useState('')
+  const [clearBusy, setClearBusy] = useState(false)
 
   useEffect(() => {
     if (currentSection !== 'data' || !hasDesktopBridge()) return
@@ -330,6 +333,83 @@ export function SettingsPage() {
       toast.error(error instanceof Error ? error.message : '恢复失败')
     } finally {
       setRestoreBusy(false)
+    }
+  }
+
+  async function refreshStorageStats(): Promise<void> {
+    const res = await invoke('app:storage:stats', {})
+    if (!res.ok) return
+    setStorageStats({
+      mailDbBytes: res.mailDbBytes,
+      attachmentsBytes: res.attachmentsBytes,
+      indexBytes: res.indexBytes,
+      messageCount: res.messageCount,
+      indexedCount: res.indexedCount,
+      folderCount: res.folderCount,
+    })
+  }
+
+  function openClearDialog(kind: 'cache' | 'credentials' | 'all'): void {
+    setClearConfirmText('')
+    setClearDialog(kind)
+  }
+
+  function closeClearDialog(): void {
+    if (clearBusy) return
+    setClearDialog(null)
+    setClearConfirmText('')
+  }
+
+  async function executeClearAction(): Promise<void> {
+    if (!clearDialog || clearBusy) return
+    if (clearDialog === 'all' && clearConfirmText.trim() !== '清除') return
+    setClearBusy(true)
+    try {
+      if (clearDialog === 'cache') {
+        const result = await invoke('data:clearAttachmentCache', {})
+        if (!result.ok) {
+          toast.error(result.message ?? '清理附件缓存失败')
+          return
+        }
+        toast.success(
+          result.clearedTexts > 0
+            ? `已清理 ${result.clearedTexts} 项附件提取缓存`
+            : '没有需要清理的附件提取缓存',
+        )
+        setClearDialog(null)
+        await refreshStorageStats()
+        return
+      }
+      if (clearDialog === 'credentials') {
+        const result = await invoke('data:clearCredentials', {})
+        if (!result.ok) {
+          toast.error(result.message ?? '清除凭据失败')
+          return
+        }
+        toast.success(
+          result.secretsCleared > 0
+            ? `已清除 ${result.secretsCleared} 项凭据，账号需重新输入密码或授权`
+            : '没有需要清除的凭据',
+        )
+        setClearDialog(null)
+        await loadMailbox()
+        return
+      }
+      const result = await invoke('data:clearAll', {})
+      if (!result.ok) {
+        toast.error(result.message ?? '准备清除本地数据失败')
+        return
+      }
+      toast.success('清除操作已准备，正在重启应用…')
+      setClearDialog(null)
+      const restart = await invoke('app:restart', {})
+      if (!restart.ok) {
+        toast.error(restart.message ?? '请手动重启应用以完成清除')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '数据清除失败')
+    } finally {
+      setClearBusy(false)
     }
   }
 
@@ -1866,10 +1946,10 @@ export function SettingsPage() {
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled
-                          title="功能尚未提供，当前版本不会执行清理"
+                          disabled={clearBusy || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => openClearDialog('cache')}
                         >
-                          清理附件提取缓存（开发中）
+                          清理附件提取缓存
                         </Button>
                         <Button variant="ghost" size="sm" asChild>
                           <Link to="/settings/ai">前往 AI 服务与任务路由</Link>
@@ -1898,14 +1978,14 @@ export function SettingsPage() {
                           variant="outline"
                           size="sm"
                           className="text-destructive"
-                          disabled
-                          title="功能尚未提供，当前版本不会删除凭据"
+                          disabled={clearBusy || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => openClearDialog('credentials')}
                         >
                           <Trash2Icon data-icon="inline-start" />
-                          清除全部凭据（开发中）
+                          清除全部凭据
                         </Button>
                         <span className="text-[11px] text-muted-foreground">
-                          凭据清除功能尚未提供（开发中）；当前版本可在 AI 服务配置中删除单个配置以清除对应 API Key。
+                          将删除本机保存的邮箱密码、OAuth 令牌与 AI API Key；账号与 AI 配置保留，但需要重新填写凭据或授权。
                         </span>
                       </div>
                       <Separator />
@@ -2088,16 +2168,26 @@ export function SettingsPage() {
                         数据清除
                       </CardTitle>
                       <CardDescription className="text-xs">
-                        清除本地数据与凭据、清理附件缓存功能尚未提供（开发中）；当前版本不会删除任何本地数据。
+                        清理附件提取缓存，或清除全部本地数据与凭据。全部数据清除不可恢复，操作前请先创建备份。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-wrap items-center gap-2">
-                      <Button variant="outline" size="sm" disabled>
-                        清理附件缓存（开发中）
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={clearBusy || isMockEnabled || !hasDesktopBridge()}
+                        onClick={() => openClearDialog('cache')}
+                      >
+                        清理附件缓存
                       </Button>
-                      <Button variant="destructive" size="sm" disabled>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={clearBusy || isMockEnabled || !hasDesktopBridge()}
+                        onClick={() => openClearDialog('all')}
+                      >
                         <Trash2Icon data-icon="inline-start" />
-                        清除全部本地数据与凭据（开发中）
+                        清除全部本地数据与凭据
                       </Button>
                     </CardContent>
                   </Card>
@@ -2691,6 +2781,91 @@ export function SettingsPage() {
               onClick={() => void confirmRestoreFromBackup()}
             >
               {restoreBusy ? '验证恢复包…' : '确认恢复并重启'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={clearDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) closeClearDialog()
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {clearDialog === 'cache'
+                ? '清理附件提取缓存'
+                : clearDialog === 'credentials'
+                  ? '清除全部凭据'
+                  : '清除全部本地数据与凭据'}
+            </DialogTitle>
+            <DialogDescription>
+              {clearDialog === 'cache'
+                ? '将清除已提取的附件文本及对应全文索引；邮件正文、原始附件、草稿附件与账号凭据保持不变。'
+                : clearDialog === 'credentials'
+                  ? '将删除本机保存的全部凭据，但保留邮件、联系人、日历、设置与 AI 配置。'
+                  : '将删除本机全部应用数据与凭据，并在重启应用后回到首次启动引导。'}
+            </DialogDescription>
+          </DialogHeader>
+          {clearDialog === 'cache' && (
+            <p className="text-sm text-muted-foreground">
+              需要时重新下载或预览附件会再次解析文本；当前已提取的附件文本需要重新生成。
+            </p>
+          )}
+          {clearDialog === 'credentials' && (
+            <Alert>
+              <TriangleAlertIcon />
+              <AlertTitle>账号需要重新登录</AlertTitle>
+              <AlertDescription>
+                将删除邮箱密码、OAuth 令牌和 AI API Key。账号与 AI 服务配置仍保留，但会显示为离线或未验证状态，需重新填写密码、重新授权或输入 API Key。
+              </AlertDescription>
+            </Alert>
+          )}
+          {clearDialog === 'all' && (
+            <div className="flex flex-col gap-3 text-sm">
+              <Alert variant="destructive">
+                <TriangleAlertIcon />
+                <AlertTitle>此操作不可恢复</AlertTitle>
+                <AlertDescription>
+                  将删除邮件数据库与索引、附件提取缓存、草稿暂存附件、规则、模板、签名、联系人、日历、待办、AI
+                  配置、隐私确认、同步日志、已下载更新包、未应用的恢复暂存，以及全部账号密码、OAuth 令牌、AI API
+                  Key 等凭据。保存在其他目录的备份 ZIP 与应用框架自身的 Chromium 缓存（不含邮件数据）不会被删除；建议先创建备份。
+                </AlertDescription>
+              </Alert>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="clear-all-confirm" className="text-xs text-muted-foreground">
+                  请输入“清除”以确认删除全部本地数据与凭据
+                </label>
+                <Input
+                  id="clear-all-confirm"
+                  value={clearConfirmText}
+                  onChange={(event) => setClearConfirmText(event.target.value)}
+                  placeholder="清除"
+                  autoComplete="off"
+                  disabled={clearBusy}
+                  autoFocus
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={clearBusy} onClick={closeClearDialog}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={clearBusy || (clearDialog === 'all' && clearConfirmText.trim() !== '清除')}
+              onClick={() => void executeClearAction()}
+            >
+              {clearBusy
+                ? '处理中…'
+                : clearDialog === 'all'
+                  ? '清除全部并重启'
+                  : clearDialog === 'credentials'
+                    ? '清除全部凭据'
+                    : '清理缓存'}
             </Button>
           </DialogFooter>
         </DialogContent>

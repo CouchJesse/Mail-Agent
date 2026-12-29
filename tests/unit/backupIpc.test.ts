@@ -33,7 +33,7 @@ beforeEach(async () => {
   relaunches = 0
   clock = 1_800_000_000_000
   handlers = createIpcHandlers(db, {
-    backupUserDataDir: userDataDir,
+    appDataDir: userDataDir,
     appVersion: '0.1.1-test',
     now: () => clock,
     pickBackupSavePath: async () => savePath,

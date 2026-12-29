@@ -40,6 +40,7 @@ import { createFileSyncLog } from './services/sync/SyncLog'
 import { closeDatabase } from './db/lifecycle'
 import { rebuildSearchIndexes } from './db/ftsMaintenance'
 import { applyPendingRestore } from './services/backup/BackupService'
+import { applyPendingDataClear } from './services/backup/DataClearService'
 import { withSecurityHeaders } from './protocolSecurity'
 import { buildPrintHtml, PRINT_DOCUMENT_CSP } from './printHtml'
 import {
@@ -470,6 +471,7 @@ async function setupIpc(): Promise<void> {
   let trustedUpdate: UpdateCheckResult | null = null
   const UPDATE_TRUST_TTL_MS = 30 * 60_000
   fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+  const pendingDataClear = await applyPendingDataClear(path.dirname(dbPath))
   const pendingRestore = await applyPendingRestore(path.dirname(dbPath))
   const db = openDatabase(dbPath)
   localDb = db
@@ -611,7 +613,7 @@ async function setupIpc(): Promise<void> {
     },
     // 同步链路日志落盘到用户数据目录，便于排查“操作后不同步”类问题
     syncLog: createFileSyncLog(path.join(app.getPath('userData'), 'logs')),
-    backupUserDataDir: path.join(app.getPath('userData')),
+    appDataDir: path.join(app.getPath('userData')),
     appVersion: app.getVersion(),
     pickBackupSavePath: async (defaultFileName) => {
       const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
@@ -650,6 +652,14 @@ async function setupIpc(): Promise<void> {
       detail: `账号密码、OAuth 令牌与 API Key 未随备份保存，请重新输入账号凭据或重新授权，并重新填写 AI 服务 API Key。${
         indexRebuildFailed ? '全文索引重建失败，请稍后重启应用重试或重新建立搜索索引。' : '全文索引已重建。'
       }`,
+    })
+  }
+  if (pendingDataClear.cleared && !captureHooks) {
+    await dialog.showMessageBox({
+      type: 'info',
+      title: '本地数据已清除',
+      message: '本地数据与凭据已清除',
+      detail: '账号、邮件、规则、模板、日志、缓存与本地凭据已删除，应用已回到初始状态。',
     })
   }
 }

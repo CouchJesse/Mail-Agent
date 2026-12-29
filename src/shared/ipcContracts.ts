@@ -662,9 +662,13 @@ export interface IpcResponseMap {
   'backup:inspect': IpcResult<BackupInspectResponse>
   'backup:restore': IpcResult<BackupRestoreResponse>
   'backup:restart': IpcResult<BackupRestartResponse>
+  'data:clearAttachmentCache': IpcResult<{ clearedTexts: number }>
+  'data:clearCredentials': IpcResult<{ secretsCleared: number; accountsMarked: number; aiProvidersMarked: number }>
+  'data:clearAll': IpcResult<{ restartRequired: true }>
   'app:notify': IpcResult
   'app:openExternal': IpcResult
   'app:thirdPartyNotices': IpcResult<{ content: string }>
+  'app:restart': IpcResult<{ restarting: boolean }>
   'app:storage:stats': IpcResult<StorageStatsDto>
   'app:update:check': IpcResult<{ result: UpdateCheckResult }>
   'app:update:download': IpcResult<{ result: UpdateDownloadResult }>

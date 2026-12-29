@@ -364,6 +364,34 @@ export class AttachmentExtractService {
     }
   }
 
+  clearAttachmentTextCache(): number {
+    const rows = this.db
+      .prepare("SELECT attachment_id, message_id, rowid AS rowid, text FROM attachment_texts")
+      .all() as Array<{ attachment_id: string; message_id: string; rowid: number; text: string | null }>
+    if (rows.length === 0) return 0
+    const affected = new Set<string>()
+    const now = this.now()
+    this.db.transaction(() => {
+      for (const row of rows) {
+        affected.add(row.message_id)
+        if (!row.text) continue
+        try {
+          this.db
+            .prepare("INSERT INTO attachment_texts_fts(attachment_texts_fts, rowid, text) VALUES('delete', ?, ?)")
+            .run(row.rowid, row.text)
+        } catch {
+          // 旧索引不存在时忽略；随后由设置层重建索引。
+        }
+      }
+      this.db.prepare('DELETE FROM attachment_texts').run()
+      this.db
+        .prepare("UPDATE attachments SET text_status = 'none', updated_at = ? WHERE text_status <> 'none'")
+        .run(now)
+      for (const messageId of affected) this.recomputeMessageHash(messageId)
+    })()
+    return rows.length
+  }
+
   async extractAttachment(attachmentId: string, content: Buffer | Uint8Array | string): Promise<AttachmentExtractOutcome> {
     const attachment = this.db
       .prepare('SELECT id, message_id, filename, content_type FROM attachments WHERE id = ?')

@@ -21,6 +21,7 @@ import {
 } from '../../../shared/backupContracts'
 import type { IpcErrorCode } from '../../../shared/ipcContracts'
 import { migrations } from '../../db/migrations'
+import { CREDENTIAL_RESTORE_NOTICE, stripAllCredentials } from '../security/credentialCleanup'
 
 export const CURRENT_SCHEMA_VERSION = migrations.reduce((max, migration) => Math.max(max, migration.version), 0)
 export const BACKUP_SUMMARY_MAX_ENTRIES = 50_000
@@ -31,7 +32,6 @@ export const RESTORE_PENDING_MARKER = 'restore-pending.json'
 const RESTORE_MARKER_FORMAT = 'mail-agent-restore'
 const RESTORE_MARKER_VERSION = 1
 const STAGED_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const RESTORE_NOTICE = '从备份恢复后需重新输入账号凭据或重新授权'
 
 export class BackupServiceError extends Error {
   constructor(
@@ -457,23 +457,7 @@ export class BackupService {
       snapshot.pragma('busy_timeout = 5000')
       snapshot.pragma('secure_delete = ON')
       const now = this.now()
-      snapshot
-        .transaction(() => {
-          snapshot!.prepare('DELETE FROM secrets').run()
-          snapshot!
-            .prepare(
-              `UPDATE accounts
-               SET secret_ref = NULL, status = 'offline', last_error = ?, syncing_progress = NULL, updated_at = ?`,
-            )
-            .run(RESTORE_NOTICE, now)
-          snapshot!
-            .prepare(
-              `UPDATE ai_providers
-               SET secret_ref = NULL, key_last4 = NULL, verified = 0, last_test_at = NULL,
-                   last_test_result = NULL, updated_at = ?`,
-            )
-            .run(now)
-        })()
+      stripAllCredentials(snapshot, { now, notice: CREDENTIAL_RESTORE_NOTICE })
       snapshot.exec('VACUUM')
       snapshot.pragma('journal_mode = DELETE')
       const integrity = snapshot.pragma('integrity_check', { simple: true })

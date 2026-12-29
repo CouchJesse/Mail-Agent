@@ -85,10 +85,10 @@ describe('隐私说明内容与版本', () => {
     expect(text).toContain('本地脱敏默认开启')
     expect(text).toContain('明文形式存储')
     expect(text).toContain('尚未提供')
-    expect(text).toContain('关闭「分析附件内容」后')
+    expect(text).toContain('关闭「分析附件内容」时自动清理')
     expect(text).toContain('自动保留 7 天')
     expect(text).toContain('不写入邮件正文、密码、OAuth 令牌或 API Key')
-    // 不得把已实现的自动保留说成尚未提供，也不得承诺尚未实现的一键清除与备份能力
+    // 不得把已实现的自动保留/备份/数据清除说成尚未提供，也不得保留过期声明
     expect(text).not.toContain('尚未提供运行日志自动轮转')
     expect(text).toContain('清除全部本地数据与凭据')
     expect(text).not.toContain('备份包与诊断包不包含')

@@ -30,7 +30,9 @@ export const IPC_CHANNELS = [
   'todos:list', 'todos:create', 'todos:update', 'todos:delete',
   'settings:get', 'settings:set',
   'backup:create', 'backup:inspect', 'backup:restore', 'backup:restart',
+  'data:clearAttachmentCache', 'data:clearCredentials', 'data:clearAll',
   'app:notify', 'app:openExternal', 'app:thirdPartyNotices',
+  'app:restart',
   'app:storage:stats',
   'app:update:check', 'app:update:download', 'app:update:openDownloaded',
 ] as const
