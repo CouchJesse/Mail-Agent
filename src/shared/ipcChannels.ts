@@ -31,6 +31,7 @@ export const IPC_CHANNELS = [
   'settings:get', 'settings:set',
   'backup:create', 'backup:inspect', 'backup:restore', 'backup:restart',
   'data:clearAttachmentCache', 'data:clearCredentials', 'data:clearAll',
+  'diagnostics:openLogs', 'diagnostics:export', 'diagnostics:clearLogs',
   'app:notify', 'app:openExternal', 'app:thirdPartyNotices',
   'app:restart',
   'app:storage:stats',

@@ -24,12 +24,14 @@ import type {
   BackupRestartResponse,
   BackupRestoreResponse,
 } from './backupContracts'
+import type { DiagnosticsClearResult, DiagnosticsExportResponse } from './diagnosticsContracts'
 
 export type { ConnectivityResult, SearchItem, SearchResult }
 export type * from './aiContracts'
 export type * from './agentContracts'
 export type * from './updateContracts'
 export type * from './backupContracts'
+export type * from './diagnosticsContracts'
 
 export type IpcErrorCode =
   | 'NOT_AVAILABLE'
@@ -665,6 +667,9 @@ export interface IpcResponseMap {
   'data:clearAttachmentCache': IpcResult<{ clearedTexts: number }>
   'data:clearCredentials': IpcResult<{ secretsCleared: number; accountsMarked: number; aiProvidersMarked: number }>
   'data:clearAll': IpcResult<{ restartRequired: true }>
+  'diagnostics:openLogs': IpcResult<{ opened: true }>
+  'diagnostics:export': IpcResult<DiagnosticsExportResponse>
+  'diagnostics:clearLogs': IpcResult<DiagnosticsClearResult>
   'app:notify': IpcResult
   'app:openExternal': IpcResult
   'app:thirdPartyNotices': IpcResult<{ content: string }>

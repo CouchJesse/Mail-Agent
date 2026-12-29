@@ -241,9 +241,10 @@ export function SettingsPage() {
     fileName: string
     summary: BackupSummaryDto
   } | null>(null)
-  const [clearDialog, setClearDialog] = useState<'cache' | 'credentials' | 'all' | null>(null)
+  const [clearDialog, setClearDialog] = useState<'cache' | 'credentials' | 'logs' | 'all' | null>(null)
   const [clearConfirmText, setClearConfirmText] = useState('')
   const [clearBusy, setClearBusy] = useState(false)
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState<'open' | 'export' | null>(null)
 
   useEffect(() => {
     if (currentSection !== 'data' || !hasDesktopBridge()) return
@@ -349,7 +350,7 @@ export function SettingsPage() {
     })
   }
 
-  function openClearDialog(kind: 'cache' | 'credentials' | 'all'): void {
+  function openClearDialog(kind: 'cache' | 'credentials' | 'logs' | 'all'): void {
     setClearConfirmText('')
     setClearDialog(kind)
   }
@@ -395,6 +396,18 @@ export function SettingsPage() {
         await loadMailbox()
         return
       }
+      if (clearDialog === 'logs') {
+        const result = await invoke('diagnostics:clearLogs', {})
+        if (!result.ok) {
+          toast.error(result.message ?? '清除日志失败')
+          return
+        }
+        toast.success(
+          result.removed > 0 ? `已清除 ${result.removed} 个日志文件` : '没有需要清除的日志文件',
+        )
+        setClearDialog(null)
+        return
+      }
       const result = await invoke('data:clearAll', {})
       if (!result.ok) {
         toast.error(result.message ?? '准备清除本地数据失败')
@@ -410,6 +423,37 @@ export function SettingsPage() {
       toast.error(error instanceof Error ? error.message : '数据清除失败')
     } finally {
       setClearBusy(false)
+    }
+  }
+
+  async function openLogDirectoryNow(): Promise<void> {
+    if (diagnosticsBusy || isMockEnabled || !hasDesktopBridge()) return
+    setDiagnosticsBusy('open')
+    try {
+      const result = await invoke('diagnostics:openLogs', {})
+      if (!result.ok) toast.error(result.message ?? '无法打开日志目录')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '无法打开日志目录')
+    } finally {
+      setDiagnosticsBusy(null)
+    }
+  }
+
+  async function exportDiagnosticsNow(): Promise<void> {
+    if (diagnosticsBusy || isMockEnabled || !hasDesktopBridge()) return
+    setDiagnosticsBusy('export')
+    try {
+      const result = await invoke('diagnostics:export', {})
+      if (!result.ok) {
+        toast.error(result.message ?? '导出诊断包失败')
+        return
+      }
+      if (result.canceled) return
+      toast.success(`诊断包已导出：${result.path}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '导出诊断包失败')
+    } finally {
+      setDiagnosticsBusy(null)
     }
   }
 
@@ -1999,7 +2043,7 @@ export function SettingsPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">日志与诊断</CardTitle>
                       <CardDescription className="text-xs">
-                        同步与回写链路会在本机 %APPDATA%\MailAgent\logs 生成按天滚动的排查日志并自动保留 7 天；诊断包导出与日志清理入口尚未提供。
+                        同步与回写日志按天写入 %APPDATA%\MailAgent\logs 并自动保留 7 天；可打开日志目录、导出脱敏诊断包或清除日志文件。
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-col gap-3">
@@ -2025,23 +2069,38 @@ export function SettingsPage() {
                         </SettingRow>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button variant="outline" size="sm" disabled>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={diagnosticsBusy !== null || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => void openLogDirectoryNow()}
+                        >
                           <FolderOpenIcon data-icon="inline-start" />
-                          打开日志目录（开发中）
+                          {diagnosticsBusy === 'open' ? '打开中…' : '打开日志目录'}
                         </Button>
-                        <Button variant="outline" size="sm" disabled>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={diagnosticsBusy !== null || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => void exportDiagnosticsNow()}
+                        >
                           <DownloadIcon data-icon="inline-start" />
-                          导出诊断包（开发中）
+                          {diagnosticsBusy === 'export' ? '导出中…' : '导出诊断包'}
                         </Button>
-                        <Button variant="ghost" size="sm" disabled>
-                          清除日志（开发中）
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={clearBusy || diagnosticsBusy !== null || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => openClearDialog('logs')}
+                        >
+                          清除日志
                         </Button>
                       </div>
                       <Alert>
                         <TriangleAlertIcon />
-                        <AlertTitle>日志已按天保留 7 天，其余诊断能力尚未提供</AlertTitle>
+                        <AlertTitle>诊断包经过脱敏，但仍含排查信息</AlertTitle>
                         <AlertDescription>
-                          当前版本未实现诊断包导出与手动日志清理，界面入口保持禁用；可在资源管理器中手动打开上述日志目录。
+                          诊断包含应用/数据库版本与计数、AI 用量聚合、附件/索引规模和脱敏日志，不包含邮件正文、主题、附件原文、账号密码、OAuth 令牌、API Key 或完整邮箱地址。诊断包未加密，请仅在可信渠道分享并手动删除已导出的文件。
                         </AlertDescription>
                       </Alert>
                     </CardContent>
@@ -2219,13 +2278,23 @@ export function SettingsPage() {
                           <RefreshCwIcon data-icon="inline-start" />
                           {updateChecking ? '检查中…' : '检查更新'}
                         </Button>
-                        <Button variant="outline" size="sm" disabled>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={diagnosticsBusy !== null || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => void openLogDirectoryNow()}
+                        >
                           <FolderOpenIcon data-icon="inline-start" />
-                          打开日志目录（开发中）
+                          {diagnosticsBusy === 'open' ? '打开中…' : '打开日志目录'}
                         </Button>
-                        <Button variant="outline" size="sm" disabled>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={diagnosticsBusy !== null || isMockEnabled || !hasDesktopBridge()}
+                          onClick={() => void exportDiagnosticsNow()}
+                        >
                           <DownloadIcon data-icon="inline-start" />
-                          导出诊断包（开发中）
+                          {diagnosticsBusy === 'export' ? '导出中…' : '导出诊断包'}
                         </Button>
                       </div>
                       {updateResult?.ok && updateResult.hasUpdate && (
@@ -2799,14 +2868,18 @@ export function SettingsPage() {
                 ? '清理附件提取缓存'
                 : clearDialog === 'credentials'
                   ? '清除全部凭据'
-                  : '清除全部本地数据与凭据'}
+                  : clearDialog === 'logs'
+                    ? '清除同步日志'
+                    : '清除全部本地数据与凭据'}
             </DialogTitle>
             <DialogDescription>
               {clearDialog === 'cache'
                 ? '将清除已提取的附件文本及对应全文索引；邮件正文、原始附件、草稿附件与账号凭据保持不变。'
                 : clearDialog === 'credentials'
                   ? '将删除本机保存的全部凭据，但保留邮件、联系人、日历、设置与 AI 配置。'
-                  : '将删除本机全部应用数据与凭据，并在重启应用后回到首次启动引导。'}
+                  : clearDialog === 'logs'
+                    ? '将删除日志目录中的同步日志文件；不影响邮件、账号、设置或已导出的诊断包。'
+                    : '将删除本机全部应用数据与凭据，并在重启应用后回到首次启动引导。'}
             </DialogDescription>
           </DialogHeader>
           {clearDialog === 'cache' && (
@@ -2822,6 +2895,12 @@ export function SettingsPage() {
                 将删除邮箱密码、OAuth 令牌和 AI API Key。账号与 AI 服务配置仍保留，但会显示为离线或未验证状态，需重新填写密码、重新授权或输入 API Key。
               </AlertDescription>
             </Alert>
+          )}
+          {clearDialog === 'logs' && (
+            <div className="flex flex-col gap-2 text-sm text-muted-foreground">
+              <p>日志文件位于 %APPDATA%\MailAgent\logs，仅删除该目录顶层的 .log 文件；其余文件保持不变。</p>
+              <p>已导出的诊断 ZIP 保存在用户选择的位置，不由本操作删除，请在排查结束后手动删除。</p>
+            </div>
           )}
           {clearDialog === 'all' && (
             <div className="flex flex-col gap-3 text-sm">
@@ -2865,7 +2944,9 @@ export function SettingsPage() {
                   ? '清除全部并重启'
                   : clearDialog === 'credentials'
                     ? '清除全部凭据'
-                    : '清理缓存'}
+                    : clearDialog === 'logs'
+                      ? '清除日志'
+                      : '清理缓存'}
             </Button>
           </DialogFooter>
         </DialogContent>

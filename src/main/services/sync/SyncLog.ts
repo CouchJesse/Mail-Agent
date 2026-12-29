@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { redactSensitiveText } from '../security/textRedaction'
 
 export interface SyncLogEntry {
   scope: 'flush' | 'sync' | 'pending-op'
@@ -76,7 +77,9 @@ export function createFileSyncLog(dir: string, options: { now?: () => number } =
     try {
       const detail = sanitize(entry.detail)
       const suffix = detail ? ` detail=${JSON.stringify(detail)}` : ''
-      const line = `${new Date(current).toISOString()} [${entry.scope}] account=${entry.accountId} ${entry.message}${suffix}\n`
+      const line = redactSensitiveText(
+        `${new Date(current).toISOString()} [${entry.scope}] account=${entry.accountId} ${entry.message}${suffix}\n`,
+      )
       fs.appendFileSync(path.join(dir, `sync-${dayStamp(current)}.log`), line, 'utf8')
     } catch {
       // 写日志失败不阻断同步

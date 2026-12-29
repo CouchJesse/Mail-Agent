@@ -72,7 +72,7 @@ function seedMessageAndAttachment(): void {
 }
 
 describe('隐私说明内容与版本', () => {
-  it('包含版本、出站范围、脱敏示例，并准确描述 SQLite 明文边界与未实现能力', () => {
+  it('包含版本、出站范围、脱敏示例，并准确描述 SQLite 明文、备份、清除与诊断边界', () => {
     expect(AI_PRIVACY_NOTICE_VERSION).toBeTruthy()
     expect(AI_PRIVACY_NOTICE.version).toBe(AI_PRIVACY_NOTICE_VERSION)
     expect(AI_PRIVACY_NOTICE.sections).toHaveLength(4)
@@ -84,10 +84,13 @@ describe('隐私说明内容与版本', () => {
     expect(text).toContain('DPAPI')
     expect(text).toContain('本地脱敏默认开启')
     expect(text).toContain('明文形式存储')
-    expect(text).toContain('尚未提供')
     expect(text).toContain('关闭「分析附件内容」时自动清理')
     expect(text).toContain('自动保留 7 天')
     expect(text).toContain('不写入邮件正文、密码、OAuth 令牌或 API Key')
+    expect(text).toContain('导出诊断包')
+    expect(text).toContain('诊断包包含脱敏日志')
+    expect(text).toContain('诊断包本身也未加密')
+    expect(text).toContain('已导出的诊断 ZIP')
     // 不得把已实现的自动保留/备份/数据清除说成尚未提供，也不得保留过期声明
     expect(text).not.toContain('尚未提供运行日志自动轮转')
     expect(text).toContain('清除全部本地数据与凭据')

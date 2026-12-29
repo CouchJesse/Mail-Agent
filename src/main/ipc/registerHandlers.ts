@@ -49,6 +49,7 @@ import { MailWriteService as MailWriteServiceImpl, toAttachmentMetadata } from '
 import { SearchService } from '../services/SearchService'
 import { BackupService, BackupServiceError, hasPendingRestore } from '../services/backup/BackupService'
 import { DataClearService, hasPendingDataClear } from '../services/backup/DataClearService'
+import { DiagnosticsService } from '../services/diagnostics/DiagnosticsService'
 import type { VaultService } from '../security/vault'
 import type { MailCredentials } from '../adapters/connectivity'
 import { ProviderService, ProviderServiceError } from '../services/ai/providerService'
@@ -184,6 +185,8 @@ export interface IpcHandlerDeps {
   appVersion?: string
   pickBackupSavePath?: (defaultFileName: string) => Promise<string | null>
   pickBackupOpenPath?: () => Promise<string | null>
+  pickDiagnosticsSavePath?: (defaultFileName: string) => Promise<string | null>
+  openLogDirectory?: () => Promise<void> | void
   relaunchApp?: () => void | Promise<void>
   // 桌面端设置生效回调（例如开机启动需要立即调用 Electron 登录项 API）
   onSettingChanged?: (key: string, value: unknown) => void
@@ -1048,6 +1051,14 @@ function dataClearFailure(error: unknown): IpcFailure {
   }
 }
 
+function diagnosticsFailure(error: unknown): IpcFailure {
+  return {
+    ok: false,
+    code: 'UNKNOWN',
+    message: error instanceof Error ? `诊断操作失败：${error.message}` : '诊断操作失败',
+  }
+}
+
 function aiFailure(error: unknown): IpcFailure {
   if (error instanceof ProviderServiceError) {
     if (error.code === 'validation') return validationFailure(error.message)
@@ -1162,6 +1173,14 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         userDataDir: deps.appDataDir,
         now,
         extractor,
+      })
+    : undefined
+  const diagnostics = deps.appDataDir
+    ? new DiagnosticsService(db, {
+        userDataDir: deps.appDataDir,
+        logsDir: path.join(deps.appDataDir, 'logs'),
+        appVersion: deps.appVersion ?? '0.0.0',
+        now,
       })
     : undefined
   const backupInspectTokens = new Map<string, { path: string; expiresAt: number }>()
@@ -4681,6 +4700,38 @@ export function createIpcHandlers(db: Database.Database, deps: IpcHandlerDeps = 
         return ok({ restartRequired: result.restartRequired })
       } catch (error) {
         return dataClearFailure(error)
+      }
+    },
+
+    'diagnostics:openLogs': async () => {
+      if (!deps.openLogDirectory) return notAvailable('日志目录不可用')
+      try {
+        await deps.openLogDirectory()
+        return ok({ opened: true as const })
+      } catch (error) {
+        return diagnosticsFailure(error)
+      }
+    },
+
+    'diagnostics:export': async () => {
+      if (!diagnostics || !deps.pickDiagnosticsSavePath) return notAvailable('诊断包导出不可用')
+      try {
+        const chosen = await deps.pickDiagnosticsSavePath(diagnostics.defaultFileName())
+        if (!chosen) return ok({ canceled: true as const })
+        const target = chosen.toLowerCase().endsWith('.zip') ? chosen : `${chosen}.zip`
+        const summary = await diagnostics.exportDiagnostics(target)
+        return ok({ canceled: false as const, path: target, summary })
+      } catch (error) {
+        return diagnosticsFailure(error)
+      }
+    },
+
+    'diagnostics:clearLogs': async () => {
+      if (!diagnostics) return notAvailable('日志清理不可用')
+      try {
+        return ok(await diagnostics.clearLogs())
+      } catch (error) {
+        return diagnosticsFailure(error)
       }
     },
 

@@ -64,4 +64,23 @@ describe('SyncLog', () => {
     const log = createFileSyncLog(path.join(dir, 'nested', 'logs'), { now: () => Date.now() })
     expect(() => log({ scope: 'flush', accountId: 'a1', message: 'ok' })).not.toThrow()
   })
+
+  it('消息与详情值中的邮箱、手机号、令牌和凭据赋值同样脱敏', () => {
+    const now = new Date(2026, 11, 25, 12, 0, 0).getTime()
+    const log = createFileSyncLog(dir, { now: () => now })
+    log({
+      scope: 'sync',
+      accountId: 'a1',
+      message: '同步 user@example.com 13800138000 Bearer abc.def.ghi 失败',
+      detail: { error: 'token=secret-token-value user2@example.com' },
+    })
+    const content = fs.readFileSync(path.join(dir, 'sync-20261225.log'), 'utf8')
+    for (const sensitive of ['user@example.com', 'user2@example.com', '13800138000', 'abc.def.ghi', 'secret-token-value']) {
+      expect(content).not.toContain(sensitive)
+    }
+    expect(content).toContain('[邮箱]')
+    expect(content).toContain('[手机号]')
+    expect(content).toContain('Bearer [redacted]')
+    expect(content).toContain('token=[redacted]')
+  })
 })

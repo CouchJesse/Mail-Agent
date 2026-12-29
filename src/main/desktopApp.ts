@@ -635,6 +635,22 @@ async function setupIpc(): Promise<void> {
       const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
       return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
     },
+    pickDiagnosticsSavePath: async (defaultFileName) => {
+      const win = mainWindow ?? BrowserWindow.getAllWindows()[0]
+      const options = {
+        title: '保存诊断包',
+        defaultPath: path.join(app.getPath('documents'), defaultFileName),
+        filters: [{ name: 'Mail Agent 诊断包', extensions: ['zip'] }],
+      }
+      const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+      return result.canceled || !result.filePath ? null : result.filePath
+    },
+    openLogDirectory: async () => {
+      const logsDir = path.join(app.getPath('userData'), 'logs')
+      fs.mkdirSync(logsDir, { recursive: true })
+      const error = await shell.openPath(logsDir)
+      if (error) throw new Error(error)
+    },
     relaunchApp: () => {
       app.relaunch()
       setTimeout(() => app.quit(), 250)
