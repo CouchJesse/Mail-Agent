@@ -67,7 +67,7 @@
     "@tiptap/extension-placeholder": "^3.35.3",
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
-    "@types/better-sqlite3": "^7.6.11",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.4",
